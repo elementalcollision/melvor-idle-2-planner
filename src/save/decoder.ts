@@ -357,20 +357,22 @@ function parseShopPurchases(payload: Uint8Array): Record<string, number> {
   return purchases;
 }
 
-type MasteryTasks = NonNullable<DecodedSave['woodcuttingMasteryTasks']>;
 
-function parseMasteryTasks(payload: Uint8Array): MasteryTasks {
+type MasteryGuild = NonNullable<DecodedSave['masteryGuilds']>[string];
+
+function parseMasteryTasks(payload: Uint8Array): MasteryGuild {
   const reader = new Reader(payload);
   if (reader.strictFlag('Mastery')) reader.string(); // Selected category.
-  const tasks: MasteryTasks = {};
+  const tasks: MasteryGuild = {};
   for (const [id, bytes] of reader.table()) {
     const task = new Reader(bytes);
     let goalComplete: boolean | null = null;
+    let progress: number | null = null;
     if (task.strictFlag('Mastery')) {
       task.string(); // Goal identifier.
       const length = task.i32();
       const goal = new Reader(task.take(length));
-      goal.f64(); // Progress.
+      progress = finite(goal.f64(), 'Mastery goal progress');
       goalComplete = goal.strictFlag('Mastery');
       goal.strictFlag('Mastery'); // Additional goal flag.
       goal.expectEmpty('Mastery goal');
@@ -378,25 +380,152 @@ function parseMasteryTasks(payload: Uint8Array): MasteryTasks {
     const triggerMet = task.strictFlag('Mastery');
     if (!validId(id)) throw new SaveFormatError('Mastery task has an unsupported layout.');
     task.expectEmpty('Mastery task');
-    tasks[id] = { goalComplete, triggerMet };
+    tasks[id] = { goalComplete, progress, triggerMet };
   }
   reader.expectEmpty('Mastery Guild');
   return tasks;
 }
 
-function parseWoodyUnlocked(payload: Uint8Array): boolean {
+/** Pets by id. The unlock flag comes first; later versions append more flags (2 bytes in v29, 3 in v34). */
+function parsePets(payload: Uint8Array): Record<string, boolean> {
   const reader = new Reader(payload);
-  const pets = reader.table();
+  const pets: Record<string, boolean> = {};
+  for (const [id, record] of reader.table()) {
+    if (!validId(id) || record.length < 1 || record.length > 8) throw new SaveFormatError('A pet record has an unsupported layout.');
+    const pet = new Reader(record);
+    pets[id] = pet.strictFlag('Pet');
+    while (!pet.isEmpty()) pet.strictFlag('Pet');
+  }
   reader.expectEmpty('Pets');
-  const woody = pets.find(([id]) => id === 'MelvorBase:Woody');
-  if (!woody) return false;
-  // The unlock flag comes first; later versions append more flags (2 bytes in v29, 3 in v34).
-  const record = woody[1];
-  if (record.length < 1 || record.length > 8) throw new SaveFormatError("Woody's pet record has an unsupported layout.");
-  const pet = new Reader(record);
-  const unlocked = pet.strictFlag('Pet');
-  while (!pet.isEmpty()) pet.strictFlag('Pet');
-  return unlocked;
+  return pets;
+}
+
+function finite(value: number, label: string): number {
+  if (!Number.isFinite(value)) throw new SaveFormatError(`${label} is not a finite number.`);
+  return value;
+}
+
+type Quests = NonNullable<DecodedSave['quests']>;
+
+function progressState(reader: Reader, label: string): number {
+  const state = reader.i32();
+  if (state < 0 || state > 15) throw new SaveFormatError(`${label} has an unknown state.`);
+  return state;
+}
+
+/** Quest → steps → tasks → goals. The table is followed by the tracked quest and NPC names, which the planner does not need. */
+function parseQuests(payload: Uint8Array): Quests {
+  const reader = new Reader(payload);
+  const quests: Quests = {};
+  for (const [questId, questBytes] of reader.table()) {
+    if (!validId(questId)) throw new SaveFormatError('A quest id is not valid.');
+    const quest = new Reader(questBytes);
+    const state = progressState(quest, 'Quest');
+    const steps: Quests[string]['steps'] = {};
+    for (const [stepId, stepBytes] of quest.table()) {
+      const step = new Reader(stepBytes);
+      const tasks: Quests[string]['steps'][string]['tasks'] = {};
+      for (const [taskId, taskBytes] of step.table()) {
+        const task = new Reader(taskBytes);
+        const goals: Quests[string]['steps'][string]['tasks'][string]['goals'] = {};
+        for (const [goalId, goalBytes] of task.table()) {
+          const goal = new Reader(goalBytes);
+          const progress = finite(goal.f64(), 'Quest goal progress');
+          const complete = goal.strictFlag('Quest goal');
+          goal.strictFlag('Quest goal');
+          goal.expectEmpty('Quest goal');
+          goals[goalId] = { progress, complete };
+        }
+        for (let flag = 0; flag < 3; flag++) task.strictFlag('Quest task');
+        tasks[taskId] = { state: progressState(task, 'Quest task'), goals };
+        task.expectEmpty('Quest task');
+      }
+      step.strictFlag('Quest step');
+      steps[stepId] = { state: progressState(step, 'Quest step'), tasks };
+      step.expectEmpty('Quest step');
+    }
+    quest.expectEmpty('Quest');
+    quests[questId] = { state, steps };
+  }
+  return quests;
+}
+
+type Statistics = NonNullable<DecodedSave['statistics']>;
+
+/**
+ * A Statistics component is a run of tables: the first holds plain numbers (8 bytes each), the later ones
+ * counts keyed by object id, one table per kind of key (items, currencies, enemies, animals…).
+ */
+function parseStatistics(payload: Uint8Array, into: Statistics) {
+  const reader = new Reader(payload);
+  const found: Statistics = {};
+  while (!reader.isEmpty()) {
+    for (const [name, bytes] of reader.table()) {
+      if (!validId(name)) throw new SaveFormatError('A statistic id is not valid.');
+      const value = new Reader(bytes);
+      if (bytes.length === 8) {
+        found[name] = finite(value.f64(), name);
+        continue;
+      }
+      const counts: Record<string, number> = {};
+      for (let index = value.count(); index > 0; index--) {
+        const count = finite(value.f64(), name);
+        const key = value.string();
+        if (!validId(key)) throw new SaveFormatError(`${name} has an invalid key.`);
+        counts[key] = count;
+      }
+      value.expectEmpty(name);
+      found[name] = counts;
+    }
+  }
+  Object.assign(into, found);
+}
+
+type Equipment = NonNullable<DecodedSave['equipment']>;
+
+/** Equipped combat gear by slot. Only the first table (the active set) is read. */
+function parseEquipment(payload: Uint8Array): Equipment {
+  const reader = new Reader(payload);
+  const equipment: Equipment = {};
+  for (const [slot, bytes] of reader.table()) {
+    const entry = new Reader(bytes);
+    const quantity = entry.i32();
+    entry.strictFlag('Equipment');
+    if (entry.strictFlag('Equipment')) {
+      const item = entry.string();
+      if (!validId(item)) throw new SaveFormatError('An equipped item id is not valid.');
+      equipment[slot] = { item, quantity };
+    }
+    entry.expectEmpty('Equipment slot');
+  }
+  return equipment;
+}
+
+type HuntingJournal = NonNullable<DecodedSave['huntingJournal']>;
+
+/** Per-animal journal records, then two counters: unique rare species and unique collectables found. */
+function parseHuntingJournal(payload: Uint8Array): HuntingJournal {
+  const reader = new Reader(payload);
+  const animals: HuntingJournal['animals'] = {};
+  for (const [id, bytes] of reader.table()) {
+    const record = new Reader(bytes);
+    const discovered = record.strictFlag('Journal');
+    const xp = finite(record.f64(), 'Journal XP');
+    // Size and weight records: four numbers when a record catch exists, otherwise two.
+    const records = record.strictFlag('Journal') ? 4 : 2;
+    for (let index = 0; index < records; index++) record.f64();
+    record.expectEmpty('Journal entry');
+    if (!validId(id) || xp < 0) throw new SaveFormatError('A journal entry is not valid.');
+    animals[id] = { discovered, xp };
+  }
+  let uniqueRareSpecies: number | null = null;
+  let uniqueCollectables: number | null = null;
+  if (reader.remaining() === 8) {
+    uniqueRareSpecies = reader.i32();
+    uniqueCollectables = reader.i32();
+    if (uniqueRareSpecies < 0 || uniqueCollectables < 0) throw new SaveFormatError('Journal counters are not valid.');
+  }
+  return { animals, uniqueRareSpecies, uniqueCollectables };
 }
 
 /** Parses a decompressed save. Throws SaveFormatError when the header or core tables are unreadable. */
@@ -449,6 +578,12 @@ export function parseDecompressedSave(data: Uint8Array): DecodedSave {
     shopPurchases: null,
     woodcuttingMasteryTasks: null,
     woodyUnlocked: null,
+    quests: null,
+    statistics: null,
+    masteryGuilds: null,
+    pets: null,
+    equipment: null,
+    huntingJournal: null,
     unknownComponents: [],
   };
   const skillNames = new Set<string>();
@@ -486,10 +621,28 @@ export function parseDecompressedSave(data: Uint8Array): DecodedSave {
         attempt(() => { save.wallet = parseWallet(payload); });
       } else if (entityName === 'MelvorBase:Agility' && component === 'Techniques') {
         optional(() => { save.agilityTechniqueXp = parseAgilityTechniques(payload); });
-      } else if (entityName === 'MelvorBase:Woodcutting' && component === 'MasteryGuild') {
-        optional(() => { save.woodcuttingMasteryTasks = parseMasteryTasks(payload); });
-      } else if (entityName === 'MelvorBase:Woodcutting' && component === 'Pets') {
-        optional(() => { save.woodyUnlocked = parseWoodyUnlocked(payload); });
+      } else if (component === 'MasteryGuild') {
+        optional(() => {
+          const tasks = parseMasteryTasks(payload);
+          (save.masteryGuilds ??= {})[entityName] = tasks;
+          if (entityName === 'MelvorBase:Woodcutting') {
+            save.woodcuttingMasteryTasks = Object.fromEntries(Object.entries(tasks).map(([id, { goalComplete, triggerMet }]) => [id, { goalComplete, triggerMet }]));
+          }
+        });
+      } else if (component === 'Pets') {
+        optional(() => {
+          const pets = parsePets(payload);
+          Object.assign(save.pets ??= {}, pets);
+          if (entityName === 'MelvorBase:Woodcutting') save.woodyUnlocked = pets['MelvorBase:Woody'] ?? false;
+        });
+      } else if (entityName === 'MelvorBase:Quests' && component === 'Quests') {
+        optional(() => { save.quests = parseQuests(payload); });
+      } else if (component === 'Statistics') {
+        optional(() => { parseStatistics(payload, save.statistics ??= {}); });
+      } else if (entityName === 'MelvorBase:Combat' && component === 'Equipment') {
+        optional(() => { save.equipment = parseEquipment(payload); });
+      } else if (entityName === 'MelvorBase:Hunting' && component === 'Journal') {
+        optional(() => { save.huntingJournal = parseHuntingJournal(payload); });
       } else if (entityName === 'MelvorBase:Shop' && component === 'Shop') {
         optional(() => { save.shopPurchases = parseShopPurchases(payload); });
       } else if (entityName === 'MelvorBase:Astrology' && component === 'Action') {

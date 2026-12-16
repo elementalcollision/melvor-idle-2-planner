@@ -203,6 +203,91 @@ describe('save decoder', () => {
     expect(save.unknownComponents).toEqual([]);
   });
 
+  it('parses quests, statistics, guilds, pets, equipment and the Hunting journal', () => {
+    const goal = (progress: number, complete: boolean) => w().f64(progress).byte(complete ? 1 : 0).byte(0).done();
+    const task = (state: number, goals: [string, Uint8Array][]) => w().table(goals).bytes([0, 0, 0]).i32(state).done();
+    const step = (state: number, tasks: [string, Uint8Array][]) => w().table(tasks).byte(0).i32(state).done();
+    const quests = w()
+      .table([
+        ['MelvorBase:MQ1', w().i32(3).table([['0', step(2, [['0', task(2, [['0', goal(5, true)]])]])]]).done()],
+        ['MelvorBase:MQ2', w().i32(1).table([
+          ['0', step(2, [['0', task(2, [['0', goal(1, true)]])]])],
+          ['1', step(1, [['0', task(1, [['0', goal(3, false)], ['1', goal(0, false)]])]])],
+        ]).done()],
+      ])
+      // Tracked quest and NPC names follow the table.
+      .bytes([0, 0, 1]).string('MelvorBase:MQ2').i32(0)
+      .done();
+    const statistics = w()
+      .table([['MelvorBase:WoodcuttingActions', w().f64(1200).done()]])
+      .table([['MelvorBase:BankItemFound', w().i32(2).f64(7).string('MelvorBase:BirdNest').f64(1).string('MelvorBase:Ruby').done()]])
+      .done();
+    const guild = w()
+      .byte(1).string('MelvorBase:Novice')
+      .table([
+        ['MelvorBase:HerbloreTask1', w().byte(1).string('0').i32(10).f64(40).byte(1).byte(0).byte(1).done()],
+        ['MelvorBase:HerbloreTask2', w().byte(0).byte(1).done()],
+      ])
+      .done();
+    const equipment = w()
+      .table([
+        ['MelvorBase:Weapon', w().i32(1).byte(0).byte(1).string('MelvorBase:RuneSword').done()],
+        ['MelvorBase:Ammo', w().i32(-1).byte(0).byte(0).done()],
+      ])
+      .done();
+    const journal = w()
+      .table([
+        ['MelvorBase:WildChicken', w().byte(1).f64(120).byte(1).f64(1).f64(2).f64(3).f64(4).done()],
+        ['MelvorBase:Raptor', w().byte(0).f64(0).byte(0).f64(0).f64(0).done()],
+      ])
+      .i32(3).i32(1)
+      .done();
+
+    const save = parseDecompressedSave(
+      buildSave([
+        ['MelvorBase:Quests', [['MelvorBase:Quests', quests], ['MelvorBase:Statistics', w().table([['MelvorBase:QuestsCompleted', w().f64(1).done()]]).done()]]],
+        ['MelvorBase:Herblore', [['MelvorBase:MasteryGuild', guild], ['MelvorBase:Pets', w().table([['MelvorBase:Herby', new Uint8Array([1, 0, 0])]]).done()]]],
+        ['MelvorBase:Woodcutting', [['MelvorBase:Statistics', statistics]]],
+        ['MelvorBase:Combat', [['MelvorBase:Equipment', equipment]]],
+        ['MelvorBase:Hunting', [['MelvorBase:Journal', journal]]],
+      ]),
+    );
+
+    expect(decodedSaveSchema.parse(save)).toEqual(save);
+    expect(save.unknownComponents).toEqual([]);
+    expect(save.quests?.['MelvorBase:MQ1']).toEqual({
+      state: 3,
+      steps: { 0: { state: 2, tasks: { 0: { state: 2, goals: { 0: { progress: 5, complete: true } } } } } },
+    });
+    expect(save.quests?.['MelvorBase:MQ2'].steps['1'].tasks['0'].goals).toEqual({
+      0: { progress: 3, complete: false },
+      1: { progress: 0, complete: false },
+    });
+    expect(save.statistics).toEqual({
+      'MelvorBase:QuestsCompleted': 1,
+      'MelvorBase:WoodcuttingActions': 1200,
+      'MelvorBase:BankItemFound': { 'MelvorBase:BirdNest': 7, 'MelvorBase:Ruby': 1 },
+    });
+    expect(save.masteryGuilds?.['MelvorBase:Herblore']).toEqual({
+      'MelvorBase:HerbloreTask1': { goalComplete: true, progress: 40, triggerMet: true },
+      'MelvorBase:HerbloreTask2': { goalComplete: null, progress: null, triggerMet: true },
+    });
+    expect(save.pets).toEqual({ 'MelvorBase:Herby': true });
+    expect(save.equipment).toEqual({ 'MelvorBase:Weapon': { item: 'MelvorBase:RuneSword', quantity: 1 } });
+    expect(save.huntingJournal).toEqual({
+      animals: { 'MelvorBase:WildChicken': { discovered: true, xp: 120 }, 'MelvorBase:Raptor': { discovered: false, xp: 0 } },
+      uniqueRareSpecies: 3,
+      uniqueCollectables: 1,
+    });
+  });
+
+  it('keeps the rest of the save when a quest record has an unknown layout', () => {
+    const quests = w().table([['MelvorBase:MQ1', w().i32(99).done()]]).done();
+    const save = parseDecompressedSave(buildSave([['MelvorBase:Quests', [['MelvorBase:Quests', quests]]]]));
+    expect(save.quests).toBeNull();
+    expect(save.unknownComponents).toContainEqual({ entity: 'Quests', component: 'Quests', sizeBytes: quests.length });
+  });
+
   it('rejects truncated data and invalid Base64', () => {
     expect(() => parseDecompressedSave(new Uint8Array([34, 0, 0]))).toThrow(SaveFormatError);
     expect(() => base64ToBytes('not base64!')).toThrow(SaveFormatError);
@@ -262,10 +347,16 @@ describe.runIf(localSaves.length > 0)('local game saves', () => {
         shopPurchases: save.shopPurchases ? Object.keys(save.shopPurchases).length : null,
         masteryTasks: save.woodcuttingMasteryTasks ? Object.keys(save.woodcuttingMasteryTasks).length : null,
         woody: save.woodyUnlocked,
+        quests: save.quests ? Object.fromEntries(Object.entries(save.quests).map(([id, quest]) => [id.slice(11), quest.state])) : null,
+        statistics: save.statistics ? Object.keys(save.statistics).length : null,
+        guilds: save.masteryGuilds ? Object.keys(save.masteryGuilds).length : null,
+        pets: save.pets ? Object.values(save.pets).filter(Boolean).length : null,
+        equipment: save.equipment ? Object.keys(save.equipment).length : null,
+        journal: save.huntingJournal ? { animals: Object.keys(save.huntingJournal.animals).length, rare: save.huntingJournal.uniqueRareSpecies, collectables: save.huntingJournal.uniqueCollectables } : null,
         parsedAs: saveCompatibility(save),
         unparsed: save.unknownComponents
           .filter((entry) =>
-            ['Inventory', 'Wallet', 'Toolbelt', 'Techniques', 'Shop', 'MasteryGuild', 'Pets', 'Action'].includes(entry.component),
+            ['Inventory', 'Wallet', 'Toolbelt', 'Techniques', 'Shop', 'MasteryGuild', 'Pets', 'Action', 'Quests', 'Statistics', 'Equipment', 'Journal'].includes(entry.component),
           )
           .map((entry) => `${entry.entity}.${entry.component}`),
       }),

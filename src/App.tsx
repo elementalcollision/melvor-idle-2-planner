@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, Cog, FolderOpen, KeyRound, Leaf, ListChecks, RefreshCw, Search, ShieldCheck, Sparkles, TreePine, UserRound } from 'lucide-react';
+import { Activity, Award, BookMarked, BookOpen, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, Cog, Compass, Feather, FolderOpen, KeyRound, Leaf, ListChecks, PackageSearch, RefreshCw, Search, ShieldCheck, Sparkles, TreePine, UserRound } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { version as plannerVersion } from '../package.json';
 import { calculateActionPlan, type CalculationResult, type SkillAction } from './calculator';
@@ -35,20 +35,31 @@ import { mergePlanningInventory } from './resource-planner';
 import { findSkillId, isCombatSkill, passiveSkills, skillGroups, skillProgress, type SkillId } from './data/skills';
 import { levelForXp, xpAtLevel, xpAtLevelTable, xpTableSource } from './data/xp-table';
 import type { DecodedSave, SaveDirectoryPreference } from './schemas/save';
+import { huntingJournalStore } from './storage/hunting-journal';
 
 const ResourcePlannerView = lazy(() => import('./components/ResourcePlannerView'));
 const GameDatabaseView = lazy(() => import('./components/GameDatabaseView'));
 const ActionComparisonView = lazy(() => import('./components/ActionComparisonView'));
 const ProgressionPlansView = lazy(() => import('./components/ProgressionPlansView'));
 const UnlocksView = lazy(() => import('./components/UnlocksView'));
+const AdvisorView = lazy(() => import('./components/AdvisorView'));
+const QuestsView = lazy(() => import('./components/QuestsView'));
+const MasteryGuildView = lazy(() => import('./components/MasteryGuildView'));
+const ItemSourcesView = lazy(() => import('./components/ItemSourcesView'));
+const HuntingJournalView = lazy(() => import('./components/HuntingJournalView'));
 
 const navigation = [
   { label: 'Dashboard', icon: Activity, view: 'dashboard' },
+  { label: 'Next steps', icon: Compass, view: 'advisor' },
+  { label: 'Quests', icon: BookMarked, view: 'quests' },
+  { label: 'Mastery Guild', icon: Award, view: 'guild' },
   { label: 'Skill calculator', icon: ChartNoAxesCombined, view: 'calculator' },
   { label: 'Action comparison', icon: ListChecks, view: 'comparison' },
   { label: 'Resource planner', icon: Boxes, view: 'resources' },
   { label: 'Progression plans', icon: BookOpen, view: 'progression' },
   { label: 'Unlocks', icon: KeyRound, view: 'unlocks' },
+  { label: 'Item sources', icon: PackageSearch, view: 'items' },
+  { label: 'Hunting journal', icon: Feather, view: 'hunting' },
   { label: 'Character profiles', icon: UserRound, view: 'profiles' },
   { label: 'Game database', icon: Search, view: 'database' },
   { label: 'Settings', icon: Cog, view: 'settings' },
@@ -208,6 +219,10 @@ function App() {
   const [activeView, setActiveView] = useState<PlannerView>('dashboard');
   const [progressionSkill, setProgressionSkill] = useState<ProgressionSkill>(progressionSkills[0]);
   const [resourceTargetId, setResourceTargetId] = useState<string>();
+  const [focusQuest, setFocusQuest] = useState<string | null>(null);
+  const [guildSkill, setGuildSkill] = useState<string | null>(null);
+  const [sourceItem, setSourceItem] = useState<string | null>(null);
+  const [journalRevision, setJournalRevision] = useState(0);
   const [passiveAction, setPassiveAction] = useState<{ skill: 'Farming' | 'Ranching'; id: string }>();
   const [colorScheme, setColorScheme] = useState(readColorScheme);
   const [colorSchemeError, setColorSchemeError] = useState(false);
@@ -406,6 +421,12 @@ function App() {
     loadedFileModifiedAt.current = source === 'save' ? fileModifiedAt : undefined;
     setUsingSavedProfile(source === 'profile');
     setImportedSave(save);
+    // Each save from the game adds to the Hunting journal; profiles are past snapshots, so they do not.
+    if (source === 'save') {
+      huntingJournalStore().record(save)
+        .then((result) => { if (result !== 'unchanged' && result !== 'skipped') setJournalRevision((value) => value + 1); })
+        .catch((error: unknown) => console.warn('The Hunting journal could not record this save.', error));
+    }
     setRefreshError(null);
     setTraining((current) => {
       const next = { ...current };
@@ -653,6 +674,23 @@ function App() {
         </div> : activeView === 'progression' ? <Suspense fallback={<p className="content-wrap" role="status">Loading progression plans…</p>}>
           <ProgressionPlansView selectedSkill={progressionSkill} onSelectSkill={setProgressionSkill}
             save={importedSave} inventoryOverrides={inventoryOverrides} formatDuration={formatDuration} />
+        </Suspense> : activeView === 'advisor' ? <Suspense fallback={<p className="content-wrap" role="status">Working out next steps…</p>}>
+          <AdvisorView save={importedSave} gameData={gameData.active} onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')}
+            onOpenQuest={(id) => { setFocusQuest(id); setActiveView('quests'); }}
+            onOpenItem={(id) => { setSourceItem(id); setActiveView('items'); }}
+            onOpenGuild={(skill) => { setGuildSkill(skill); setActiveView('guild'); }} />
+        </Suspense> : activeView === 'quests' ? <Suspense fallback={<p className="content-wrap" role="status">Loading quests…</p>}>
+          <QuestsView save={importedSave} gameData={gameData.active} focusQuest={focusQuest} onImportSave={() => setSaveImportOpen(true)}
+            onOpenSettings={() => setActiveView('settings')} onOpenItem={(id) => { setSourceItem(id); setActiveView('items'); }} />
+        </Suspense> : activeView === 'guild' ? <Suspense fallback={<p className="content-wrap" role="status">Loading the Mastery Guild…</p>}>
+          <MasteryGuildView save={importedSave} gameData={gameData.active} skill={guildSkill} onSelectSkill={setGuildSkill}
+            onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
+        </Suspense> : activeView === 'items' ? <Suspense fallback={<p className="content-wrap" role="status">Loading item sources…</p>}>
+          <ItemSourcesView save={importedSave} gameData={gameData.active} item={sourceItem} onSelectItem={setSourceItem}
+            onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
+        </Suspense> : activeView === 'hunting' ? <Suspense fallback={<p className="content-wrap" role="status">Loading the Hunting journal…</p>}>
+          <HuntingJournalView save={importedSave} gameData={gameData.active} revision={journalRevision}
+            onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
         </Suspense> : activeView === 'unlocks' ? <Suspense fallback={<p className="content-wrap" role="status">Loading unlocks…</p>}>
           <UnlocksView save={importedSave} gameData={gameData.active} onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
         </Suspense> : activeView === 'comparison' ? <Suspense fallback={<p className="content-wrap" role="status">Loading action comparison…</p>}>
