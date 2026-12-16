@@ -1,0 +1,129 @@
+import { existsSync, readFileSync } from 'node:fs';
+import zlib from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { formatDuration, formatGp, formatRate } from '../components/combat-ui';
+import { parseGameData } from '../gamedata/game-data';
+import { decodeCompressedSave } from '../save/decoder';
+import type { EquipItem } from './data';
+import { analyze, catalog, CombatSession, defaultOptions, detail, overview } from './engine';
+import { goalValue, score, type Estimate } from './estimate';
+import { hitChance, resistance, type Derived, type FighterBase } from './fighter';
+import { ammoNeeded, setupItems } from './search';
+import { simulate } from './simulate';
+
+const fighter = (stance = 'Slash') => ({ stance: { id: stance } }) as unknown as FighterBase;
+const stats = (values: Partial<Derived>) => ({
+  accuracy: 1, evasion: {}, flatHitChance: 0, power: 0, protection: 0, resistanceMultiplier: 1, triangleResistance: 0, ...values,
+}) as Derived;
+
+describe('combat formulas', () => {
+  it('works out hit chance from accuracy against evasion', () => {
+    expect(hitChance(fighter(), stats({ accuracy: 1000 }), stats({ evasion: { Slash: 500 } }))).toBeCloseTo(0.75);
+    expect(hitChance(fighter(), stats({ accuracy: 500 }), stats({ evasion: { Slash: 1000 } }))).toBeCloseTo(0.25);
+    expect(hitChance(fighter(), stats({ accuracy: 1000 }), stats({ evasion: { Slash: 1000 } }))).toBeCloseTo(0.5);
+    // A flat bonus adds on top and the chance stays within 0 and 1.
+    expect(hitChance(fighter(), stats({ accuracy: 1000, flatHitChance: 0.4 }), stats({ evasion: { Slash: 500 } }))).toBe(1);
+    // Evasion is per attacking stance.
+    expect(hitChance(fighter('Stab'), stats({ accuracy: 1000 }), stats({ evasion: { Slash: 500, Stab: 2000 } }))).toBeCloseTo(0.25);
+  });
+
+  it('caps damage resistance at 70% before the combat triangle', () => {
+    expect(resistance(stats({ power: 100 }), stats({ protection: 100 }))).toBeCloseTo(0.5);
+    expect(resistance(stats({ power: 0 }), stats({ protection: 0 }))).toBe(0);
+    expect(resistance(stats({ power: 10 }), stats({ protection: 10_000 }))).toBeCloseTo(0.7);
+    expect(resistance(stats({ power: 100 }), stats({ protection: 100, resistanceMultiplier: 1.2 }))).toBeCloseTo(0.6);
+    expect(resistance(stats({ power: 10 }), stats({ protection: 10_000, triangleResistance: 0.25 }))).toBeCloseTo(0.875);
+  });
+
+  it('only asks for ammo when a weapon does not carry its own', () => {
+    const bow = { ammoType: null, weapon: { requiredAmmo: 'Arrows' } } as unknown as EquipItem;
+    const javelin = { ammoType: 'Javelins', weapon: { requiredAmmo: 'Javelins' } } as unknown as EquipItem;
+    const sword = { ammoType: null, weapon: { requiredAmmo: null } } as unknown as EquipItem;
+    expect(ammoNeeded(bow)).toBe('Arrows');
+    expect(ammoNeeded(javelin)).toBeNull();
+    expect(ammoNeeded(sword)).toBeNull();
+    expect(ammoNeeded(undefined)).toBeNull();
+  });
+
+  it('scores a loadout that could die far below one that cannot', () => {
+    const base = { runsPerHour: 10, gpPerHour: 0, xpPerHour: { Attack: 1000, Hitpoints: 300 }, foodPerHour: 0, prayerPointsPerHour: 0, problems: [] as string[] };
+    const safe = { ...base, safe: true } as unknown as Estimate;
+    const risky = { ...base, runsPerHour: 100, safe: false } as unknown as Estimate;
+    expect(score(safe, { kind: 'runs' })).toBeGreaterThan(score(risky, { kind: 'runs' }));
+    expect(goalValue(safe, { kind: 'xp', skill: 'All' })).toBe(1300);
+    expect(goalValue(safe, { kind: 'xp', skill: 'Attack' })).toBe(1000);
+    // With food to save, a loadout that eats less wins a close race.
+    const hungry = { ...safe, runsPerHour: 10.2, foodPerHour: 300 } as Estimate;
+    expect(score(safe, { kind: 'runs' }, 'food')).toBeGreaterThan(score(hungry, { kind: 'runs' }, 'food'));
+    expect(score(hungry, { kind: 'runs' }, 'fastest')).toBeGreaterThan(score(safe, { kind: 'runs' }, 'fastest'));
+  });
+
+  it('formats rates, gold and durations for the page', () => {
+    expect(formatRate(17.29)).toBe('17.3');
+    expect(formatRate(3.104)).toBe('3.10');
+    expect(formatRate(420.4)).toBe('420');
+    expect(formatGp(36_400)).toBe('36.4k');
+    expect(formatGp(-291_000)).toBe('-291k');
+    expect(formatGp(1_250_000)).toBe('1.25M');
+    expect(formatDuration(0.5)).toBe('30 min');
+    expect(formatDuration(null)).toBe('—');
+  });
+});
+
+const savePaths = (process.env.MELVOR_PLANNER_TEST_SAVES ?? '').split(':').filter((path) => path && existsSync(path));
+const dataPath = process.env.MELVOR_PLANNER_TEST_GAME_DATA;
+describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat simulator on real saves', () => {
+  it.each(savePaths)('searches, simulates and explains fights for %s', async (path) => {
+    const save = await decodeCompressedSave(new Uint8Array(readFileSync(path)), async (bytes) =>
+      new Uint8Array(zlib.brotliDecompressSync(bytes, { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH })));
+    const session = new CombatSession(parseGameData(new Uint8Array(readFileSync(dataPath!))), save);
+    const names = catalog(session);
+    expect(names.enemies.length).toBeGreaterThan(50);
+    expect(names.dungeons.length).toBeGreaterThan(5);
+
+    const enemy = names.enemies.find((entry) => entry.unlocked)!;
+    const dungeon = names.dungeons.find((entry) => entry.unlocked) ?? names.dungeons[0];
+    for (const target of [{ kind: 'enemy' as const, id: enemy.id }, { kind: 'dungeon' as const, id: dungeon.id }]) {
+      const result = analyze(session, target, defaultOptions());
+      expect(result.ms).toBeLessThan(30_000);
+      expect(result.cards[0].key).toBe('live');
+      const owned = result.cards.find((card) => card.key === 'owned')!;
+      const bis = result.cards.find((card) => card.key === 'bis')!;
+      expect(owned).toBeDefined();
+      expect(bis).toBeDefined();
+      for (const card of result.cards) {
+        expect(Number.isFinite(card.value)).toBe(true);
+        for (const item of setupItems(card.setup)) expect(names.names[item], `${item} has a name`).toBeTruthy();
+      }
+      // Best from your bank only uses what is in the bank; best in slot does at least as well by its own measure.
+      const bankItems = [...Object.values(owned.setup.equipment), owned.setup.potion, ...owned.setup.utilities, owned.setup.food].filter((id): id is string => Boolean(id));
+      for (const item of bankItems) expect(names.owned[item] ?? 0, `${item} is owned`).toBeGreaterThan(0);
+      if (owned.estimate.safe && owned.estimate.problems.length === 0) {
+        expect(bis.estimate.problems).toEqual([]);
+        expect(goalValue(bis.estimate, { kind: 'runs' })).toBeGreaterThanOrEqual(goalValue(owned.estimate, { kind: 'runs' }) * 0.95);
+      }
+      expect(result.detail.pieces.length).toBeGreaterThan(0);
+
+      // "Try a swap" puts the chosen item in and simulates it.
+      const weapons = result.detail.choices.find((choice) => choice.id === 'Weapon');
+      const other = weapons?.options.find((option) => option.choice && option.choice !== weapons.current);
+      if (other?.choice) {
+        const swapped = detail(session, target, defaultOptions(), 'swap', result.detail.setup, 'owned', { id: 'Weapon', choice: other.choice });
+        expect(swapped.setup.equipment.Weapon).toBe(other.choice);
+        expect(swapped.sim.runs + swapped.sim.problems.length).toBeGreaterThan(0);
+      }
+    }
+
+    // The same fight simulated twice with the same seed comes out the same.
+    const found = session.encounter({ kind: 'enemy', id: enemy.id })!;
+    const context = session.fightContext(found.area, false);
+    const first = simulate(context, session.profile.live, found.encounter, { maxMs: 600_000, seed: 7 });
+    const second = simulate(context, session.profile.live, found.encounter, { maxMs: 600_000, seed: 7 });
+    expect(second.kills).toBe(first.kills);
+    expect(second.damageTakenPerHour).toBe(first.damageTakenPerHour);
+
+    const rows = overview(session, 'dungeons', defaultOptions());
+    expect(rows).toHaveLength(names.dungeons.length);
+    expect(overview(session, 'slayer', defaultOptions())).toHaveLength(Object.keys(session.profile.slayerTasks).length);
+  }, 180_000);
+});
