@@ -621,3 +621,22 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .unlock-done summary { color: #c8d0c0; font-size: 12px; cursor: pointer; }
 .unlock-done .unlock-list { margin-top: 10px; }
 @media (max-width: 760px) { .unlock-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Calculator changes from imported game data */
+.game-data-changes .text-button { margin-left: 8px; padding: 0; color: var(--teal); font-size: 10px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; background: none; border: 0; }
+.game-data-note.updated { color: #9fc0a9; }
+.game-data-note.added { color: #8fc3d4; }
+.game-data-note.missing { color: #d7a875; }
+
+/* Latest local save */
+.live-save-label { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; color: #c8f08b; border: 1px solid #4b5f33; background: #1d2618; font: 8px var(--mono); letter-spacing: .08em; }
+.live-save-label .status-dot { background: var(--lime); }
+.local-save-callout { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 15px; padding: 11px 12px; border: 1px solid #3f5130; background: #1b2318; }
+.local-save-callout div { display: grid; gap: 3px; }
+.local-save-callout strong { color: #dfe8d3; font-size: 11px; }
+.local-save-callout span { color: #a2ad99; font-size: 9px; line-height: 1.45; }
+.local-save-callout .primary-button { flex: none; }
+.inline-button { padding: 0; color: var(--teal); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; background: none; border: 0; }
+.compact-select { min-width: 220px; max-width: 360px; }
+.compact-select select { width: 100%; }
+.settings-section > .secondary-button { gap: 6px; margin-top: 10px; }

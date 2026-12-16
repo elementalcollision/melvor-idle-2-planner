@@ -126,6 +126,8 @@ export const skillCalculators = {
 };
 
 export type CalculatorSkill = keyof typeof skillCalculators;
+/** The calculator registry, either bundled or brought up to date with imported game data. */
+export type SkillCalculators = typeof skillCalculators;
 type CalculatorAction = (typeof skillCalculators)[CalculatorSkill]['actions'][number];
 
 export function hasSkillCalculator(skill: SkillId) {

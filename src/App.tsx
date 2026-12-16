@@ -9,8 +9,11 @@ import FarmingCalculator from './components/FarmingCalculator';
 import RanchingCalculator from './components/RanchingCalculator';
 import { HuntingEquipment } from './components/HuntingEquipment';
 import GameDataSettings from './components/GameDataSettings';
+import LocalSaveSettings, { localSaveCheckSeconds } from './components/LocalSaveSettings';
 import SaveImportDialog from './components/SaveImportDialog';
 import { gameDataLabel, useGameData } from './gamedata/useGameData';
+import { buildCalculatorData, CalculatorDataContext } from './gamedata/calculator-data';
+import { useLocalSave } from './save/useLocalSave';
 import { describeFolderError, hasFolderPermission, loadSaveFromFolder, rememberedSaveFolder, supportsFolderAccess } from './save/save-folder';
 import SkillDashboard, { skillIcons } from './components/SkillDashboard';
 import { TrainingDamageSummary, TrainingFoodFields, type TrainingFoodSettings } from './components/TrainingFood';
@@ -163,13 +166,19 @@ function formatExpectedQuantity(quantity: number) {
   return quantity > 0 && quantity < 0.01 ? '<0.01' : numberFormat.format(quantity);
 }
 
+/** Marks recipes the imported game data added, or no longer lists, in the recipe picker. */
+function gameDataFlag(item: SkillAction) {
+  return item.gameDataStatus === 'added' ? ' · NEW' : item.gameDataStatus === 'missing' ? ' · not in game data' : '';
+}
+
 function actionOption(item: SkillAction, inventory?: Readonly<Record<string, number>>) {
   const level = 'hasLevelRequirement' in item && item.hasLevelRequirement === false ? '' : `Lv. ${item.requiredLevel} · `;
+  const flag = gameDataFlag(item);
   if ('perception' in item) {
-    return <option key={item.id} value={item.id}>{level}{item.name} — {item.baseXp} XP per completion</option>;
+    return <option key={item.id} value={item.id}>{level}{item.name} — {item.baseXp} XP per completion{flag}</option>;
   }
   if ('hunt' in item) {
-    return <option key={item.id} value={item.id}>{level}{item.name} — {item.baseXp} base XP per catch</option>;
+    return <option key={item.id} value={item.id}>{level}{item.name} — {item.baseXp} base XP per catch{flag}</option>;
   }
   if (inventory && item.inputs.length > 0) {
     const owned = item.outputs[0] ? `${numberFormat.format(inventory[item.outputs[0].itemId] ?? 0)} owned · ` : '';
@@ -178,11 +187,11 @@ function actionOption(item: SkillAction, inventory?: Readonly<Record<string, num
     const [unit, plural] = isCooking ? ['attempt', 'attempts']
       : 'brewTiming' in item ? ['bottling', 'bottlings'] : ['batch', 'batches'];
     return <option key={item.id} value={item.id}>
-      {level}{item.name} ({owned}ingredients for {numberFormat.format(batches)} {batches === 1 ? unit : plural}) — {item.baseXp} XP{isCooking ? ' per success' : ''}
+      {level}{item.name} ({owned}ingredients for {numberFormat.format(batches)} {batches === 1 ? unit : plural}) — {item.baseXp} XP{isCooking ? ' per success' : ''}{flag}
     </option>;
   }
   const average = 'hitTiming' in item || 'minSeconds' in item ? ' avg' : '';
-  return <option key={item.id} value={item.id}>{level}{item.name} — {item.baseXp} XP / {numberFormat.format(item.intervalSeconds)}s{average}</option>;
+  return <option key={item.id} value={item.id}>{level}{item.name} — {item.baseXp} XP / {numberFormat.format(item.intervalSeconds)}s{average}{flag}</option>;
 }
 
 function App() {
@@ -213,9 +222,12 @@ function App() {
   const loadedFileModifiedAt = useRef<number | undefined>(undefined);
   const folderAccess = supportsFolderAccess();
   const gameData = useGameData();
+  const calculatorData = useMemo(() => buildCalculatorData(gameData.active), [gameData.active]);
+  // While the planner runs on this computer, its server hands over the game's latest save.
+  const localSave = useLocalSave({ intervalSeconds: localSaveCheckSeconds, onLoaded: (save, modified) => loadCharacter(save, 'save', modified) });
   const selectedProgress = skillProgress(importedSave?.skills ?? [], selectedSkill);
   const calculatorSkill = hasCalculator(selectedSkill) ? selectedSkill : 'Woodcutting';
-  const calculator = skillCalculators[calculatorSkill];
+  const calculator = calculatorData.calculators[calculatorSkill];
   const setup = training[calculatorSkill] ?? {};
   const action = calculator.actions.find((item) => item.id === setup.actionId) ?? calculator.actions[0];
   const woodcutting = 'category' in action ? action : null;
@@ -435,7 +447,7 @@ function App() {
 
   async function refreshSelectedSave(automatic = false) {
     if (!saveLocation?.directory || !saveLocation.fileName || !folderAccess || refreshInProgress.current) return;
-    if (automatic && characterSelection.current.source === 'profile') return;
+    if (automatic && (characterSelection.current.source === 'profile' || localSave.active)) return;
     const revision = characterSelection.current.revision;
     refreshInProgress.current = true;
     setRefreshingSave(true);
@@ -506,14 +518,15 @@ function App() {
   }, [autoRefreshEnabled, saveLocation?.directory, saveLocation?.fileName]);
 
   useEffect(() => {
-    if (!autoRefreshEnabled || usingSavedProfile || !saveLocation?.directory || !saveLocation.fileName || !folderAccess) return undefined;
+    if (!autoRefreshEnabled || usingSavedProfile || localSave.active || !saveLocation?.directory || !saveLocation.fileName || !folderAccess) return undefined;
     const timerId = window.setInterval(() => {
       void refreshSelectedSave(true);
     }, autoRefreshSeconds * 1000);
     return () => window.clearInterval(timerId);
-  }, [autoRefreshEnabled, autoRefreshSeconds, usingSavedProfile, saveLocation?.directory, saveLocation?.fileName]);
+  }, [autoRefreshEnabled, autoRefreshSeconds, usingSavedProfile, localSave.active, saveLocation?.directory, saveLocation?.fileName]);
 
   return (
+    <CalculatorDataContext.Provider value={calculatorData}>
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#dashboard" aria-label="Melvor Idle 2 Planner home" onClick={(event) => {
@@ -563,10 +576,13 @@ function App() {
           <div className="topbar-actions">
             <span className="data-status" title={gameData.active ? `Game data imported ${new Date(gameData.active.importedAt).toLocaleString()}` : 'Bundled planner data'}><span className="status-dot" /> {gameData.active ? gameDataLabel(gameData.active).toUpperCase() : `DATASET BUILD ${bundledDatasetBuild}`}</span>
             {importedSave && <span className="save-location-label" title={importedSave.name}>{importedSave.name}</span>}
+            {localSave.active && localSave.lastLoaded && <span className="live-save-label" title={`Following ${localSave.lastLoaded.path}, saved by the game ${new Date(localSave.lastLoaded.lastModified).toLocaleTimeString()}`}><span className="status-dot" />LIVE</span>}
             <button className="icon-button" type="button" title="Choose save folder or import a save" aria-label="Choose save folder or import a save" onClick={() => setSaveImportOpen(true)}><FolderOpen size={17} /></button>
-            <button className="icon-button" type="button" title={!folderAccess ? 'Automatic save refresh needs a Chromium browser' : saveLocation?.fileName ? `Refresh ${saveLocation.fileName}` : 'Choose a save folder and file first'} aria-label="Refresh selected save" disabled={!folderAccess || !saveLocation?.fileName || refreshingSave} onClick={() => void refreshSelectedSave()}>
+            {localSave.status ? <button className="icon-button" type="button" title="Load the latest local save" aria-label="Load the latest local save" disabled={localSave.loading} onClick={() => void localSave.loadLatest()}>
+              <RefreshCw className={localSave.loading ? 'spinning' : ''} size={16} />
+            </button> : <button className="icon-button" type="button" title={!folderAccess ? 'Automatic save refresh needs a Chromium browser' : saveLocation?.fileName ? `Refresh ${saveLocation.fileName}` : 'Choose a save folder and file first'} aria-label="Refresh selected save" disabled={!folderAccess || !saveLocation?.fileName || refreshingSave} onClick={() => void refreshSelectedSave()}>
               <RefreshCw className={refreshingSave ? 'spinning' : ''} size={16} />
-            </button>
+            </button>}
           </div>
         </header>
 
@@ -575,12 +591,12 @@ function App() {
           onImport={() => setSaveImportOpen(true)}
           onSelect={openSkill}
           onOpenPlanner={(skill) => { setProgressionSkill(skill); setActiveView('progression'); }}
-          refreshError={refreshError}
+          refreshError={refreshError ?? (localSave.active ? localSave.error : null)}
         /> : activeView === 'profiles' ? <CharacterProfilesView
           activeSave={importedSave}
           usingSavedProfile={usingSavedProfile}
           autoRefreshEnabled={autoRefreshEnabled}
-          onLoad={(save) => loadCharacter(save, 'profile')}
+          onLoad={(save) => { localSave.pause(); loadCharacter(save, 'profile'); }}
           onImport={() => setSaveImportOpen(true)}
         /> : activeView === 'settings' ? <div className="content-wrap settings-view">
           <section className="page-heading">
@@ -600,11 +616,12 @@ function App() {
             </label>
             {colorSchemeError && <p className="setting-hint" role="status">The color scheme could not be saved on this device.</p>}
           </section>
-          <GameDataSettings state={gameData} bundledBuild={bundledDatasetBuild} />
+          <GameDataSettings state={gameData} bundledBuild={bundledDatasetBuild} calculatorData={calculatorData} />
+          <LocalSaveSettings state={localSave} />
           <section className="settings-section" aria-labelledby="save-refresh-title">
             <div className="settings-section-heading"><span className="section-kicker">SAVE SYNC</span><h2 id="save-refresh-title">Character save</h2></div>
             <label className="setting-row" htmlFor="auto-refresh-save">
-              <span className="setting-copy"><strong>Automatically refresh selected save</strong><small>Re-read the selected file while the planner is open. Unchanged files are skipped, so short intervals are cheap.</small></span>
+              <span className="setting-copy"><strong>Automatically refresh selected save</strong><small>Re-read the file chosen in the save folder while the planner is open (Chrome, Edge, Brave, Arc). Unchanged files are skipped, so short intervals are cheap. Not needed while the latest local save is followed.</small></span>
               <input id="auto-refresh-save" className="setting-checkbox" type="checkbox" checked={autoRefreshEnabled} onChange={(event) => updateAutoRefresh(event.target.checked)} />
             </label>
             <label className="setting-row refresh-interval-setting">
@@ -712,6 +729,11 @@ function App() {
               </div>
               {actionLocked && <p className="unlock-warning">This action requires level {requiredActionLevel}. The estimate assumes you unlock it first.</p>}
               {prerequisiteNote && <p className="unlock-warning">{prerequisiteNote} Check your progress in-game before using this estimate.</p>}
+              {action.gameDataStatus && <p className={`field-note game-data-note ${action.gameDataStatus}`}>
+                {action.gameDataStatus === 'added' ? 'New in the imported game data. Built from the game\'s recipe; bonuses specific to this recipe are not modelled yet.'
+                  : action.gameDataStatus === 'missing' ? 'Not in the imported game data. The game may have removed or renamed it; this estimate uses the bundled values.'
+                  : `Updated from the imported game data: ${action.gameDataNotes?.join('; ')}.`}
+              </p>}
               {beastcrafting && currentXp === 0 && <p className="field-note">Unlocks at Hunting level 15 after trapping a Bushland Rabbit.</p>}
               {mining && <p className="field-note">{chanceFormat.format(mining.breakChance * 100)}% break chance per {mining.hitTiming.secondsPerHit}s hit · {mining.hitTiming.maximumHits} hits maximum</p>}
               {artisan && <p className="field-note">{artisan.steps} {artisan.steps === 1 ? 'step' : 'steps'} per batch · {artisan.secondsPerStep}s per step</p>}
@@ -1101,7 +1123,8 @@ function App() {
         initialLocation={saveLocation}
         onClose={() => setSaveImportOpen(false)}
         onLocationChange={updateSaveLocation}
-        onLoaded={loadCharacter}
+        onLoaded={(save, source, modified) => { localSave.pause(); loadCharacter(save, source, modified); }}
+        localSave={localSave.status ? { folder: localSave.status.folder, onUseLatest: () => { setSaveImportOpen(false); void localSave.loadLatest(); } } : undefined}
         onUseWoodcuttingXp={(xp) => {
           updateTraining('Woodcutting', { xpOverride: xp });
           setSelectedSkill('Woodcutting');
@@ -1110,6 +1133,7 @@ function App() {
         }}
       />}
     </div>
+    </CalculatorDataContext.Provider>
   );
 }
 

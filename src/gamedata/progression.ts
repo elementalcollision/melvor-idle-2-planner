@@ -51,13 +51,28 @@ function levelRequirement(requirements: unknown, skill: string | null): LevelReq
     requirement?.Type === 'MelvorBase:Level' && (!skill || shortId(requirement.Data?.Component?.Entity ?? '') === skill));
 }
 
+/**
+ * The skill a generic recipe (ArtisanRecipe) belongs to: the skill of its level requirement, or failing
+ * that the skill any other requirement refers to (rune packs need only a Mastery Guild rank).
+ */
+export function requirementSkill(requirements: unknown): string | null {
+  if (!Array.isArray(requirements)) return null;
+  const level = levelRequirement(requirements, null)?.Data?.Component?.Entity;
+  if (level) return shortId(level);
+  for (const requirement of requirements as LevelRequirement[]) {
+    const entity = requirement?.Data?.Component?.Entity;
+    if (typeof entity === 'string' && entity) return shortId(entity);
+  }
+  return null;
+}
+
 export function listUnlocks(data: GameDataPackage, context: ProgressContext): UnlockEntry[] {
   const entries: UnlockEntry[] = [];
   for (const [type, impliedSkill] of Object.entries(ACTION_TYPES)) {
     for (const object of data.Objects[type] ?? []) {
       const requirements = object.Requirements;
       const levelReq = levelRequirement(requirements, impliedSkill);
-      const skill = impliedSkill ?? shortId(levelReq?.Data?.Component?.Entity ?? '');
+      const skill = impliedSkill ?? requirementSkill(requirements);
       if (!skill) continue;
       const result = evaluateRequirements(requirements, context);
       const levelLabel = levelReq ? `${skill} level ${levelReq.Data?.Level}` : null;

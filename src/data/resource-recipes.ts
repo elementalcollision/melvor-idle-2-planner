@@ -2,14 +2,11 @@ import type { ItemAmount } from '../calculator';
 import type { ResourceRecipe } from '../resource-planner';
 import type { DecodedSave } from '../schemas/save';
 import { expectedArtisanSteps } from './artisan';
-import { beastcraftingActions, resolveBeastcraftingStations } from './beastcrafting';
-import { woodcuttingActions, woodcuttingSource } from './woodcutting';
+import { resolveBeastcraftingStations } from './beastcrafting';
+import { skillCalculators, type SkillCalculators } from './skill-calculators';
+import { woodcuttingSource } from './woodcutting';
 import { resolveWoodcuttingRates } from './woodcutting-modifiers';
 import { miningResourceRecipes } from './mining';
-import { craftingActions } from './crafting';
-import { firemakingActions } from './firemaking';
-import { fletchingActions } from './fletching';
-import { smithingActions } from './smithing';
 
 const item = (itemId: string, itemName: string, quantity = 1): ItemAmount => ({ itemId, itemName, quantity });
 const bowstring = item('Bowstring', 'Bowstring');
@@ -31,31 +28,43 @@ const artisanRecipeIds = new Map([
   ['CopperArrowtips', 'smithing-copper-arrowtips'],
   ['MoltenGlass', 'smithing-molten-glass'],
 ]);
-const artisanSources: ResourceRecipe[] = ([
-  ['Crafting', craftingActions],
-  ['Fletching', fletchingActions],
-  ['Smithing', smithingActions],
-] as const).flatMap(([skill, actions]) => actions.flatMap((recipe) => {
-  const id = skill === 'Smithing' && recipe.recipeGroup === 'Smelting'
-    ? `smithing-${recipe.id.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()}`
-    : artisanRecipeIds.get(recipe.id);
-  return id ? [{ ...recipe, id, skill }] : [];
-}));
+function artisanSources(calculators: SkillCalculators): ResourceRecipe[] {
+  return (['Crafting', 'Fletching', 'Smithing'] as const).flatMap((skill) => calculators[skill].actions.flatMap((recipe) => {
+    const id = skill === 'Smithing' && recipe.recipeGroup === 'Smelting'
+      ? `smithing-${recipe.id.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()}`
+      : artisanRecipeIds.get(recipe.id);
+    return id ? [{ ...recipe, id, skill }] : [];
+  }));
+}
 
-const normalBurn = firemakingActions[0];
-const firemakingSources: ResourceRecipe[] = normalBurn.drops.map(({ chance, ...drop }) => ({
-  id: `firemaking-normal-${drop.itemId}`,
-  skill: 'Firemaking',
-  name: `Burn Normal Logs for ${drop.itemName}`,
-  kind: 'gathering',
-  requiredLevel: normalBurn.requiredLevel,
-  baseXp: normalBurn.baseXp,
-  intervalSeconds: normalBurn.intervalSeconds,
-  outputChance: chance,
-  inputs: normalBurn.inputs,
-  outputs: [drop],
-  source: normalBurn.source,
-}));
+function firemakingSources(calculators: SkillCalculators): ResourceRecipe[] {
+  const actions = calculators.Firemaking.actions;
+  const normalBurn = actions.find(({ id }) => id === 'NormalLog') ?? actions[0];
+  return normalBurn.drops.map(({ chance, ...drop }) => ({
+    id: `firemaking-normal-${drop.itemId}`,
+    skill: 'Firemaking',
+    name: `Burn Normal Logs for ${drop.itemName}`,
+    kind: 'gathering',
+    requiredLevel: normalBurn.requiredLevel,
+    baseXp: normalBurn.baseXp,
+    intervalSeconds: normalBurn.intervalSeconds,
+    outputChance: chance,
+    inputs: normalBurn.inputs,
+    outputs: [drop],
+    source: normalBurn.source,
+  }));
+}
+
+/** Recipes that do not depend on the character, built once per calculator set. */
+const fixedSources = new WeakMap<SkillCalculators, { artisan: ResourceRecipe[]; firemaking: ResourceRecipe[] }>();
+function characterIndependentSources(calculators: SkillCalculators) {
+  let sources = fixedSources.get(calculators);
+  if (!sources) {
+    sources = { artisan: artisanSources(calculators), firemaking: firemakingSources(calculators) };
+    fixedSources.set(calculators, sources);
+  }
+  return sources;
+}
 
 function shop(output: ItemAmount, gp: number, inputs: ItemAmount[] = [], prerequisiteNote?: string): ResourceRecipe {
   return {
@@ -73,8 +82,8 @@ const shopSources = [
   shop(bowstring, 0, [item('Flax', 'Flax')], 'Buying Bowstring requires Skilled Crafter. Verify this rank in game.'),
 ];
 
-export function resourceRecipesForCharacter(save: DecodedSave | null, useImportedBonuses = true): ResourceRecipe[] {
-  const gathering = woodcuttingActions.map((action): ResourceRecipe => {
+export function resourceRecipesForCharacter(save: DecodedSave | null, useImportedBonuses = true, calculators: SkillCalculators = skillCalculators): ResourceRecipe[] {
+  const gathering = calculators.Woodcutting.actions.map((action): ResourceRecipe => {
     const rates = resolveWoodcuttingRates(action, save, useImportedBonuses);
     return {
       ...action,
@@ -90,11 +99,12 @@ export function resourceRecipesForCharacter(save: DecodedSave | null, useImporte
     };
   });
   const { stepSkipping } = resolveBeastcraftingStations(useImportedBonuses ? save : null);
-  const beastcrafting = beastcraftingActions.map((recipe): ResourceRecipe => ({
+  const beastcrafting = calculators.Beastcrafting.actions.map((recipe): ResourceRecipe => ({
     ...recipe,
     id: `beastcrafting-${recipe.id}`,
     skill: 'Beastcrafting',
     intervalSeconds: recipe.secondsPerStep * expectedArtisanSteps(recipe.steps, stepSkipping / 100),
   }));
-  return [...gathering, ...miningResourceRecipes, ...artisanSources, ...beastcrafting, ...firemakingSources, ...shopSources];
+  const { artisan, firemaking } = characterIndependentSources(calculators);
+  return [...gathering, ...miningResourceRecipes, ...artisan, ...beastcrafting, ...firemaking, ...shopSources];
 }

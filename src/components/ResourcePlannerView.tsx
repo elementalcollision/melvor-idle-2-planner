@@ -1,6 +1,7 @@
 import { Boxes, ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { resourceRecipesForCharacter } from '../data/resource-recipes';
+import { useCalculatorData } from '../gamedata/calculator-data';
 import { levelForXp } from '../data/xp-table';
 import { mergePlanningInventory, planResources, type Inventory, type PlanNode } from '../resource-planner';
 import type { DecodedSave } from '../schemas/save';
@@ -59,7 +60,8 @@ export default function ResourcePlannerView({ initialTargetId = 'NormalBow', sav
   const [useBonuses, setUseBonuses] = useState(true);
   const [allowEstimatedYields, setAllowEstimatedYields] = useState(false);
   const [choices, setChoices] = useState<Record<string, string>>({});
-  const recipes = useMemo(() => resourceRecipesForCharacter(save, useBonuses), [save, useBonuses]);
+  const { calculators } = useCalculatorData();
+  const recipes = useMemo(() => resourceRecipesForCharacter(save, useBonuses, calculators), [save, useBonuses, calculators]);
   const items = useMemo(() => [...new Map(recipes.flatMap(({ outputs }) => outputs.map((item) => [item.itemId, item] as const))).values()]
     .sort((a, b) => a.itemName.localeCompare(b.itemName)), [recipes]);
   const searchTerms = itemSearch.trim().toLowerCase().split(/\s+/);

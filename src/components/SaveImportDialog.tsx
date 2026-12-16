@@ -26,6 +26,8 @@ interface SaveImportDialogProps {
   onLocationChange: (location: SaveDirectoryPreference) => void;
   onLoaded: (save: DecodedSave, source?: 'profile', fileModifiedAt?: number) => void;
   onUseWoodcuttingXp: (xp: number) => void;
+  /** Present when the planner's server can read the game's saves on this computer. */
+  localSave?: { folder: string; onUseLatest: () => void };
 }
 
 function formatInteger(value: string): string {
@@ -46,7 +48,7 @@ function formatModified(timestamp: number): string {
 
 const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
 
-function SaveImportDialog({ onClose, initialLocation, onLocationChange, onLoaded, onUseWoodcuttingXp }: SaveImportDialogProps) {
+function SaveImportDialog({ onClose, initialLocation, onLocationChange, onLoaded, onUseWoodcuttingXp, localSave }: SaveImportDialogProps) {
   const folderAccess = supportsFolderAccess();
   const [mode, setMode] = useState<'folder' | 'file' | 'paste'>(folderAccess ? 'folder' : 'file');
   const [folder, setFolder] = useState<FolderHandle | null>(null);
@@ -247,6 +249,10 @@ function SaveImportDialog({ onClose, initialLocation, onLocationChange, onLoaded
           <button className="icon-button" type="button" title="Close" aria-label="Close save import" onClick={onClose}><X size={17} /></button>
         </header>
 
+        {localSave && !decoded && <section className="local-save-callout">
+          <div><strong>Your latest save loads by itself</strong><span>The planner reads the game's newest save from {localSave.folder} and keeps it current while the game autosaves. Loading something here pauses that until you go back.</span></div>
+          <button className="primary-button" type="button" onClick={localSave.onUseLatest}>Use latest local save</button>
+        </section>}
         {profiles.length > 0 && !decoded && <section className="saved-profiles">
           <div className="profiles-heading"><span className="field-label">SAVED PROFILES</span><span>{profiles.length}</span></div>
           <ul>

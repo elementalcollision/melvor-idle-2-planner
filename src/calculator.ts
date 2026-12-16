@@ -12,6 +12,10 @@ export interface SkillAction {
   intervalSeconds: number;
   inputs: ItemAmount[];
   outputs: ItemAmount[];
+  /** How imported game data affected this action, when game data is in use. */
+  gameDataStatus?: 'updated' | 'added' | 'missing';
+  /** What changed, e.g. "XP 2500 → 300". */
+  gameDataNotes?: string[];
 }
 
 export interface CalculationInput {

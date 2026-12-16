@@ -1,5 +1,6 @@
 import { AlertTriangle, Check, Copy, Database, Trash2 } from 'lucide-react';
 import { useState, type ChangeEvent, type DragEvent } from 'react';
+import type { CalculatorData } from '../gamedata/calculator-data';
 import { gameDataLabel, type GameDataState } from '../gamedata/useGameData';
 
 /** Where Steam installs the game's data pack on a Mac. */
@@ -7,7 +8,31 @@ const MAC_PACK_PATH = '~/Library/Application Support/Steam/steamapps/common/Melv
 
 const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
 
-function GameDataSettings({ state, bundledBuild }: { state: GameDataState; bundledBuild: string }) {
+function CalculatorChanges({ data }: { data: CalculatorData }) {
+  const [open, setOpen] = useState(false);
+  if (data.error) return <p className="import-error" role="alert"><AlertTriangle size={15} />{data.error}</p>;
+  if (!data.sourceId) return null;
+  const { updated, added, notAdded, missing } = data.summary;
+  const parts = [
+    updated > 0 && `${updated} updated`,
+    added > 0 && `${added} added`,
+    notAdded > 0 && `${notAdded} not modelled yet`,
+    missing > 0 && `${missing} no longer in the game data`,
+  ].filter(Boolean);
+  const changed = data.reports.filter((report) => report.updated.length + report.added.length + report.notAdded.length + report.missing.length > 0);
+  return <div className="game-data-changes">
+    <strong>Calculator recipes: {parts.length > 0 ? parts.join(', ') : 'the game data matches the bundled recipes'}</strong>
+    {changed.length > 0 && <button type="button" className="text-button" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Hide details' : 'Show details'}</button>}
+    {open && <ul>{changed.flatMap((report) => [
+      ...report.updated.map(({ name, notes }) => <li key={`${report.skill}-u-${name}`}>{report.skill} · {name}: {notes.join('; ')}</li>),
+      ...report.added.map((name) => <li key={`${report.skill}-a-${name}`}>{report.skill} · {name}: new</li>),
+      ...report.notAdded.map((name, index) => <li key={`${report.skill}-n-${name}-${index}`}>{report.skill} · {name}: in the game, not modelled by this calculator yet</li>),
+      ...report.missing.map((name) => <li key={`${report.skill}-m-${name}`}>{report.skill} · {name}: not in the game data, bundled values kept</li>),
+    ])}</ul>}
+  </div>;
+}
+
+function GameDataSettings({ state, bundledBuild, calculatorData }: { state: GameDataState; bundledBuild: string; calculatorData: CalculatorData }) {
   const { active, packs, busy, error, lastImport } = state;
   const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -42,6 +67,7 @@ function GameDataSettings({ state, bundledBuild }: { state: GameDataState; bundl
         ? `${gameDataLabel(active)} · ${active.summary.totalObjects.toLocaleString()} objects · imported ${new Date(active.importedAt).toLocaleDateString()}`
         : `Bundled planner data (game build ${bundledBuild})`}</strong></div>
       <p className="setting-hint">Import the data from your installed game after each update so new items, recipes and requirements appear the same day. It is read from your own copy and stays in this browser.</p>
+      <CalculatorChanges data={calculatorData} />
 
       <label
         className={`save-file-picker game-data-picker${dragging ? ' drop-active' : ''}`}
