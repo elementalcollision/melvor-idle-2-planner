@@ -59,6 +59,10 @@ export class GameDataStore {
     return id ? (await this.db.packs.get(id)) ?? null : null;
   }
 
+  async get(id: string): Promise<StoredGameData | null> {
+    return (await this.db.packs.get(id)) ?? null;
+  }
+
   async activate(id: string | null): Promise<void> {
     if (id === null) await this.db.settings.delete(ACTIVE_KEY);
     else await this.db.settings.put({ key: ACTIVE_KEY, value: id });

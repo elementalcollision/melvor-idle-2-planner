@@ -49,6 +49,7 @@ const QuestsView = lazy(() => import('./components/QuestsView'));
 const MasteryGuildView = lazy(() => import('./components/MasteryGuildView'));
 const ItemSourcesView = lazy(() => import('./components/ItemSourcesView'));
 const HuntingJournalView = lazy(() => import('./components/HuntingJournalView'));
+const CombatView = lazy(() => import('./components/CombatView'));
 
 
 const numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
@@ -209,6 +210,7 @@ function App() {
   const [focusQuest, setFocusQuest] = useState<string | null>(initialRoute?.view === 'quests' ? initialRoute.detail : null);
   const [guildSkill, setGuildSkill] = useState<string | null>(initialRoute?.view === 'guild' && initialRoute.detail ? `MelvorBase:${initialRoute.detail}` : null);
   const [sourceItem, setSourceItem] = useState<string | null>(initialRoute?.view === 'items' ? initialRoute.detail : null);
+  const [combatRoute, setCombatRoute] = useState<string | null>(initialRoute?.view === 'combat' ? initialRoute.detail : null);
   const [journalRevision, setJournalRevision] = useState(0);
   const [passiveAction, setPassiveAction] = useState<{ skill: 'Farming' | 'Ranching'; id: string }>();
   const [colorScheme, setColorScheme] = useState(readColorScheme);
@@ -535,6 +537,7 @@ function App() {
 
   const routeDetail = activeView === 'quests' ? focusQuest
     : activeView === 'items' ? sourceItem
+      : activeView === 'combat' ? combatRoute
       : activeView === 'guild' ? (guildSkill?.split(':').at(-1) ?? null)
         : activeView === 'calculator' ? selectedSkill : null;
   const currentHash = routeHash({ view: activeView, detail: routeDetail });
@@ -551,6 +554,7 @@ function App() {
   function goTo({ view, detail }: Route) {
     if (view === 'quests') setFocusQuest(detail);
     if (view === 'items' && detail) setSourceItem(detail);
+    if (view === 'combat') setCombatRoute(detail);
     if (view === 'guild' && detail) setGuildSkill(`MelvorBase:${detail}`);
     if (view === 'calculator' && detail) {
       const skill = findSkillId(detail);
@@ -718,6 +722,10 @@ function App() {
             onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
         </Suspense> : activeView === 'items' ? <Suspense fallback={<p className="content-wrap" role="status">Loading item sources…</p>}>
           <ItemSourcesView save={importedSave} gameData={gameData.active} item={sourceItem} onSelectItem={setSourceItem}
+            onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
+        </Suspense> : activeView === 'combat' ? <Suspense fallback={<p className="content-wrap" role="status">Loading the combat simulator…</p>}>
+          <CombatView save={importedSave} gameData={gameData.active} route={combatRoute} onRoute={setCombatRoute}
+            onOpenItem={(id) => { setSourceItem(id); setActiveView('items'); }}
             onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
         </Suspense> : activeView === 'hunting' ? <Suspense fallback={<p className="content-wrap" role="status">Loading the Hunting journal…</p>}>
           <HuntingJournalView save={importedSave} gameData={gameData.active} revision={journalRevision}

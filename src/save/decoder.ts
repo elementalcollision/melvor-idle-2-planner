@@ -483,22 +483,212 @@ function parseStatistics(payload: Uint8Array, into: Statistics) {
 
 type Equipment = NonNullable<DecodedSave['equipment']>;
 
-/** Equipped combat gear by slot. Only the first table (the active set) is read. */
-function parseEquipment(payload: Uint8Array): Equipment {
-  const reader = new Reader(payload);
+/**
+ * One set of equipped gear by slot. A slot filled by another slot's item (the off-hand of a two-handed weapon)
+ * is left out, so each item appears once.
+ */
+function readEquipmentTable(reader: Reader): Equipment {
   const equipment: Equipment = {};
   for (const [slot, bytes] of reader.table()) {
     const entry = new Reader(bytes);
     const quantity = entry.i32();
-    entry.strictFlag('Equipment');
+    const occupiedByOtherSlot = entry.strictFlag('Equipment');
     if (entry.strictFlag('Equipment')) {
       const item = entry.string();
-      if (!validId(item)) throw new SaveFormatError('An equipped item id is not valid.');
-      equipment[slot] = { item, quantity };
+      if (!validId(item) || !validId(slot)) throw new SaveFormatError('An equipped item id is not valid.');
+      if (!occupiedByOtherSlot) equipment[slot] = { item, quantity };
     }
     entry.expectEmpty('Equipment slot');
   }
   return equipment;
+}
+
+/** Equipped combat gear: the active set, then the gear saved in each other loadout. */
+function parseEquipment(payload: Uint8Array): { active: Equipment; loadouts: Record<string, Equipment> } {
+  const reader = new Reader(payload);
+  const active = readEquipmentTable(reader);
+  // Older saves stop after the active set; newer ones list each loadout's gear after it.
+  const loadouts = reader.isEmpty() ? {} : readSizedLoadouts(reader, readEquipmentTable);
+  reader.expectEmpty('Equipment');
+  return { active, loadouts };
+}
+
+type CombatSave = NonNullable<DecodedSave['combat']>;
+type CombatSetup = CombatSave['current'];
+type ToolbeltSlots = NonNullable<CombatSetup['toolbelt']>;
+
+/** Loadouts stored after a component's active values: a count, then id, byte size and payload for each. */
+function readSizedLoadouts<T>(reader: Reader, parse: (entry: Reader) => T): Record<string, T> {
+  const loadouts: Record<string, T> = {};
+  const count = reader.count();
+  for (let index = 0; index < count; index++) {
+    const id = reader.string();
+    const size = reader.i32();
+    if (!validId(id) || size < 0) throw new SaveFormatError('A combat loadout entry is invalid.');
+    const entry = new Reader(reader.take(size));
+    loadouts[id] = parse(entry);
+    entry.expectEmpty('Combat loadout');
+  }
+  return loadouts;
+}
+
+/** Loadouts stored as plain id pairs: a count, then the loadout id and one value id for each. */
+function readIdPairs(reader: Reader): Record<string, string> {
+  const pairs: Record<string, string> = {};
+  const count = reader.count();
+  for (let index = 0; index < count; index++) {
+    const key = reader.string();
+    const value = reader.string();
+    if (!validId(key) || !validId(value)) throw new SaveFormatError('A combat setting id is invalid.');
+    pairs[key] = value;
+  }
+  return pairs;
+}
+
+function readOptionalId(reader: Reader, label: string): string | null {
+  if (!reader.strictFlag(label)) return null;
+  const id = reader.string();
+  if (!validId(id)) throw new SaveFormatError(`${label} id is invalid.`);
+  return id;
+}
+
+/** Combat toolbelt slots (potion, utilities) with the quantity loaded in each. */
+function readToolbeltSlots(reader: Reader): ToolbeltSlots {
+  const slots: ToolbeltSlots = {};
+  for (const [slot, bytes] of reader.table()) {
+    const entry = new Reader(bytes);
+    const quantity = entry.i32();
+    const item = readOptionalId(entry, 'Combat toolbelt');
+    if (item && quantity > 0) slots[slot] = { item, quantity };
+    entry.expectEmpty('Combat toolbelt slot');
+  }
+  return slots;
+}
+
+function parseCombatToolbelt(payload: Uint8Array): { active: ToolbeltSlots; loadouts: Record<string, ToolbeltSlots> } {
+  const reader = new Reader(payload);
+  const active = readToolbeltSlots(reader);
+  const loadouts = readSizedLoadouts(reader, readToolbeltSlots);
+  reader.expectEmpty('Combat toolbelt');
+  return { active, loadouts };
+}
+
+/** The selected food. Ten bytes of settings follow that the planner does not use, then each loadout's food. */
+function parseCombatFood(payload: Uint8Array): { active: string | null; loadouts: Record<string, string> } {
+  const reader = new Reader(payload);
+  const active = readOptionalId(reader, 'Food');
+  reader.take(10);
+  reader.i32();
+  const loadouts = readIdPairs(reader);
+  reader.expectEmpty('Food');
+  return { active, loadouts };
+}
+
+/** Active prayers by prayer slot, then each loadout's prayers. */
+function parseCombatPrayers(payload: Uint8Array): { active: Record<string, string>; loadouts: Record<string, Record<string, string>> } {
+  const reader = new Reader(payload);
+  const active: Record<string, string> = {};
+  for (const [slot, bytes] of reader.table()) {
+    const entry = new Reader(bytes);
+    const prayer = readOptionalId(entry, 'Prayer');
+    const enabled = entry.strictFlag('Prayer');
+    const history = entry.count();
+    for (let index = 0; index < history; index++) entry.string();
+    entry.expectEmpty('Prayer slot');
+    if (prayer && enabled && validId(slot)) active[slot] = prayer;
+  }
+  readOptionalId(reader, 'Prayer book');
+  reader.take(10);
+  const loadouts = readSizedLoadouts(reader, readIdPairs);
+  reader.expectEmpty('Prayer');
+  return { active, loadouts };
+}
+
+/** Selected spell and imbuement, then each loadout's. The spell book and per-element choices between are skipped. */
+function parseCombatSpells(payload: Uint8Array): { active: { spell: string | null; imbuement: string | null }; loadouts: Record<string, { spell: string | null; imbuement: string | null }> } {
+  const reader = new Reader(payload);
+  const readChoice = (entry: Reader) => ({ spell: readOptionalId(entry, 'Spell'), imbuement: readOptionalId(entry, 'Imbuement') });
+  const active = readChoice(reader);
+  readOptionalId(reader, 'Spell book');
+  reader.take(2);
+  readIdPairs(reader);
+  const loadouts = readSizedLoadouts(reader, readChoice);
+  reader.expectEmpty('Magic spells');
+  return { active, loadouts };
+}
+
+/**
+ * The stance chosen for each weapon type, and each loadout's stance. They sit at the end of the player record,
+ * after hitpoints and timers whose layout the planner does not need, so the list of known stances is found by
+ * reading forward until the rest parses exactly.
+ */
+function parseCombatStances(payload: Uint8Array): { weaponStances: Record<string, string>; loadouts: Record<string, string> } {
+  for (let start = 0; start + 4 < payload.length; start++) {
+    const count = payload[start] | (payload[start + 1] << 8) | (payload[start + 2] << 16) | (payload[start + 3] << 24);
+    if (count <= 0 || count > 64) continue;
+    try {
+      const reader = new Reader(payload.subarray(start));
+      const known = reader.count();
+      for (let index = 0; index < known; index++) {
+        if (!reader.string().startsWith('MelvorBase:')) throw new SaveFormatError('Not a stance list.');
+      }
+      reader.strictFlag('Stances');
+      const weaponStances = readIdPairs(reader);
+      const loadouts = readIdPairs(reader);
+      reader.expectEmpty('Combat player');
+      if (Object.keys(weaponStances).length === 0) continue;
+      return { weaponStances, loadouts };
+    } catch (error) {
+      if (!(error instanceof SaveFormatError) && !(error instanceof RangeError)) throw error;
+    }
+  }
+  throw new SaveFormatError('Combat stances were not found.');
+}
+
+/** Loadout names, with the active loadout first. */
+function parseLoadouts(payload: Uint8Array): { active: string | null; names: Record<string, string> } {
+  const reader = new Reader(payload);
+  const active = reader.string();
+  const names: Record<string, string> = {};
+  for (const [id, bytes] of reader.table()) {
+    const entry = new Reader(bytes);
+    const name = entry.string();
+    entry.strictFlag('Loadout');
+    entry.expectEmpty('Loadout');
+    if (validId(id)) names[id] = name.slice(0, 256);
+  }
+  const order = reader.count();
+  for (let index = 0; index < order; index++) reader.string();
+  reader.expectEmpty('Loadouts');
+  return { active: validId(active) ? active : null, names };
+}
+
+type SlayerTasks = NonNullable<DecodedSave['slayerTasks']>;
+
+/** Each Slayer master's current task: the enemy, the task length and kills so far. */
+function parseSlayerTasks(payload: Uint8Array): SlayerTasks {
+  const reader = new Reader(payload);
+  const tasks: SlayerTasks = {};
+  for (const [master, bytes] of reader.table()) {
+    const entry = new Reader(bytes);
+    const enemy = readOptionalId(entry, 'Slayer task');
+    const total = entry.i32();
+    const done = entry.i32();
+    entry.take(2);
+    entry.table();
+    entry.expectEmpty('Slayer master');
+    if (enemy && validId(master) && total > 0 && done >= 0) tasks[master] = { enemy, total, done: Math.min(done, total) };
+  }
+  return tasks;
+}
+
+function emptyCombat(): CombatSave {
+  return { activeLoadout: null, loadoutNames: {}, current: {}, weaponStances: {}, loadouts: {} };
+}
+
+/** Puts one component's per-loadout values into each saved loadout. */
+function mergeLoadouts<T>(combat: CombatSave, loadouts: Record<string, T>, assign: (setup: CombatSetup, value: T) => void) {
+  for (const [id, value] of Object.entries(loadouts)) assign(combat.loadouts[id] ??= {}, value);
 }
 
 type HuntingJournal = NonNullable<DecodedSave['huntingJournal']>;
@@ -640,7 +830,57 @@ export function parseDecompressedSave(data: Uint8Array): DecodedSave {
       } else if (component === 'Statistics') {
         optional(() => { parseStatistics(payload, save.statistics ??= {}); });
       } else if (entityName === 'MelvorBase:Combat' && component === 'Equipment') {
-        optional(() => { save.equipment = parseEquipment(payload); });
+        optional(() => {
+          const { active, loadouts } = parseEquipment(payload);
+          save.equipment = active;
+          const combat = save.combat ??= emptyCombat();
+          combat.current.equipment = active;
+          mergeLoadouts(combat, loadouts, (setup, value) => { setup.equipment = value; });
+        });
+      } else if (entityName === 'MelvorBase:Combat' && component === 'Toolbelt') {
+        optional(() => {
+          const { active, loadouts } = parseCombatToolbelt(payload);
+          const combat = save.combat ??= emptyCombat();
+          combat.current.toolbelt = active;
+          mergeLoadouts(combat, loadouts, (setup, value) => { setup.toolbelt = value; });
+        });
+      } else if (entityName === 'MelvorBase:Combat' && component === 'Food') {
+        optional(() => {
+          const { active, loadouts } = parseCombatFood(payload);
+          const combat = save.combat ??= emptyCombat();
+          combat.current.food = active;
+          mergeLoadouts(combat, loadouts, (setup, value) => { setup.food = value; });
+        });
+      } else if (entityName === 'MelvorBase:Combat' && component === 'Prayer') {
+        optional(() => {
+          const { active, loadouts } = parseCombatPrayers(payload);
+          const combat = save.combat ??= emptyCombat();
+          combat.current.prayers = active;
+          mergeLoadouts(combat, loadouts, (setup, value) => { setup.prayers = value; });
+        });
+      } else if (entityName === 'MelvorBase:Combat' && component === 'MagicSpells') {
+        optional(() => {
+          const { active, loadouts } = parseCombatSpells(payload);
+          const combat = save.combat ??= emptyCombat();
+          Object.assign(combat.current, active);
+          mergeLoadouts(combat, loadouts, (setup, value) => { Object.assign(setup, value); });
+        });
+      } else if (entityName === 'MelvorBase:Combat' && component === 'Player') {
+        optional(() => {
+          const { weaponStances, loadouts } = parseCombatStances(payload);
+          const combat = save.combat ??= emptyCombat();
+          combat.weaponStances = weaponStances;
+          mergeLoadouts(combat, loadouts, (setup, value) => { setup.stance = value; });
+        });
+      } else if (entityName === 'MelvorBase:Combat' && component === 'Loadouts') {
+        optional(() => {
+          const { active, names } = parseLoadouts(payload);
+          const combat = save.combat ??= emptyCombat();
+          combat.activeLoadout = active;
+          combat.loadoutNames = names;
+        });
+      } else if (entityName === 'MelvorBase:Slayer' && component === 'Tasks') {
+        optional(() => { save.slayerTasks = parseSlayerTasks(payload); });
       } else if (entityName === 'MelvorBase:Hunting' && component === 'Journal') {
         optional(() => { save.huntingJournal = parseHuntingJournal(payload); });
       } else if (entityName === 'MelvorBase:Shop' && component === 'Shop') {

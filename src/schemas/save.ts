@@ -18,6 +18,19 @@ export const questProgressSchema = z.object({
   })),
 });
 
+const equippedItemSchema = z.object({ item: gameId, quantity: z.number().int() });
+
+/** One combat loadout. A field the save could not be read for is left out; null means nothing is chosen. */
+export const combatSetupSchema = z.object({
+  equipment: z.record(gameId, equippedItemSchema).optional(),
+  toolbelt: z.record(gameId, equippedItemSchema).optional(),
+  food: gameId.nullable().optional(),
+  prayers: z.record(gameId, gameId).optional(),
+  spell: gameId.nullable().optional(),
+  imbuement: gameId.nullable().optional(),
+  stance: gameId.nullable().optional(),
+});
+
 export const decodedSkillSchema = z.object({
   name: z.string().min(1).max(128),
   level: z.number().int().min(1).max(200).nullable(),
@@ -82,7 +95,22 @@ export const decodedSaveSchema = z.object({
   /** Pets by id: true once unlocked. */
   pets: z.record(gameId, z.boolean()).nullish(),
   /** Combat equipment by slot id. */
-  equipment: z.record(gameId, z.object({ item: gameId, quantity: z.number().int() })).nullish(),
+  equipment: z.record(gameId, equippedItemSchema).nullish(),
+  /** Combat setup: the active loadout's gear and choices, and what each other saved loadout holds. */
+  combat: z.object({
+    activeLoadout: gameId.nullable(),
+    loadoutNames: z.record(gameId, safeName),
+    current: combatSetupSchema,
+    /** The stance last chosen for each weapon type; the active stance is the one for the equipped weapon. */
+    weaponStances: z.record(gameId, gameId),
+    loadouts: z.record(gameId, combatSetupSchema),
+  }).nullish(),
+  /** Each Slayer master's current task. */
+  slayerTasks: z.record(gameId, z.object({
+    enemy: gameId,
+    total: z.number().int().positive().max(1_000_000),
+    done: z.number().int().nonnegative().max(1_000_000),
+  })).nullish(),
   /** Hunting journal: per-animal discovery and journal XP, and unique rare species and collectables found. */
   huntingJournal: z.object({
     animals: z.record(gameId, z.object({ discovered: z.boolean(), xp: z.number().finite().nonnegative() })),
