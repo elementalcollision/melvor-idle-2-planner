@@ -1,5 +1,4 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { Activity, BookOpen, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, Cog, FolderOpen, Leaf, ListChecks, RefreshCw, Search, ShieldCheck, Sparkles, TreePine, UserRound } from 'lucide-react';
+import { Activity, BookOpen, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, Cog, FolderOpen, KeyRound, Leaf, ListChecks, RefreshCw, Search, ShieldCheck, Sparkles, TreePine, UserRound } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { version as plannerVersion } from '../package.json';
 import { calculateActionPlan, type CalculationResult, type SkillAction } from './calculator';
@@ -9,7 +8,10 @@ import CombatCalculator from './components/CombatCalculator';
 import FarmingCalculator from './components/FarmingCalculator';
 import RanchingCalculator from './components/RanchingCalculator';
 import { HuntingEquipment } from './components/HuntingEquipment';
+import GameDataSettings from './components/GameDataSettings';
 import SaveImportDialog from './components/SaveImportDialog';
+import { gameDataLabel, useGameData } from './gamedata/useGameData';
+import { describeFolderError, hasFolderPermission, loadSaveFromFolder, rememberedSaveFolder, supportsFolderAccess } from './save/save-folder';
 import SkillDashboard, { skillIcons } from './components/SkillDashboard';
 import { TrainingDamageSummary, TrainingFoodFields, type TrainingFoodSettings } from './components/TrainingFood';
 import { calculateAgilityPlan } from './data/agility';
@@ -29,12 +31,13 @@ import { woodcuttingMasterySource } from './data/woodcutting-mastery';
 import { mergePlanningInventory } from './resource-planner';
 import { findSkillId, isCombatSkill, passiveSkills, skillGroups, skillProgress, type SkillId } from './data/skills';
 import { levelForXp, xpAtLevel, xpAtLevelTable, xpTableSource } from './data/xp-table';
-import type { DecodedSave, LoadedSave, SaveDirectoryPreference } from './schemas/save';
+import type { DecodedSave, SaveDirectoryPreference } from './schemas/save';
 
 const ResourcePlannerView = lazy(() => import('./components/ResourcePlannerView'));
 const GameDatabaseView = lazy(() => import('./components/GameDatabaseView'));
 const ActionComparisonView = lazy(() => import('./components/ActionComparisonView'));
 const ProgressionPlansView = lazy(() => import('./components/ProgressionPlansView'));
+const UnlocksView = lazy(() => import('./components/UnlocksView'));
 
 const navigation = [
   { label: 'Dashboard', icon: Activity, view: 'dashboard' },
@@ -42,6 +45,7 @@ const navigation = [
   { label: 'Action comparison', icon: ListChecks, view: 'comparison' },
   { label: 'Resource planner', icon: Boxes, view: 'resources' },
   { label: 'Progression plans', icon: BookOpen, view: 'progression' },
+  { label: 'Unlocks', icon: KeyRound, view: 'unlocks' },
   { label: 'Character profiles', icon: UserRound, view: 'profiles' },
   { label: 'Game database', icon: Search, view: 'database' },
   { label: 'Settings', icon: Cog, view: 'settings' },
@@ -50,6 +54,8 @@ type PlannerView = NonNullable<(typeof navigation)[number]['view']>;
 
 const numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const chanceFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
+/** Game build the hand-checked bundled datasets were taken from. */
+const bundledDatasetBuild = '26724394';
 const saveLocationKey = 'melvor-idle-2-planner.save-location';
 const autoRefreshKey = 'melvor-idle-2-planner.auto-refresh';
 const autoRefreshSecondsKey = 'melvor-idle-2-planner.auto-refresh-seconds';
@@ -98,12 +104,6 @@ function readSaveLocation(): SaveDirectoryPreference | null {
   } catch {
     return null;
   }
-}
-
-function errorText(error: unknown): string {
-  if (typeof error === 'string') return error;
-  if (error instanceof Error) return error.message;
-  return 'The selected save could not be refreshed.';
 }
 
 function readAutoRefreshPreference(): boolean {
@@ -209,6 +209,10 @@ function App() {
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshingSave, setRefreshingSave] = useState(false);
   const refreshInProgress = useRef(false);
+  /** Timestamp of the save file last decoded, so an unchanged file is not decoded again. */
+  const loadedFileModifiedAt = useRef<number | undefined>(undefined);
+  const folderAccess = supportsFolderAccess();
+  const gameData = useGameData();
   const selectedProgress = skillProgress(importedSave?.skills ?? [], selectedSkill);
   const calculatorSkill = hasCalculator(selectedSkill) ? selectedSkill : 'Woodcutting';
   const calculator = skillCalculators[calculatorSkill];
@@ -385,8 +389,9 @@ function App() {
     setTraining((current) => ({ ...current, [skill]: { ...current[skill], ...values } }));
   }
 
-  function loadCharacter(save: DecodedSave, source: 'save' | 'profile' = 'save') {
+  function loadCharacter(save: DecodedSave, source: 'save' | 'profile' = 'save', fileModifiedAt?: number) {
     characterSelection.current = { revision: characterSelection.current.revision + 1, source };
+    loadedFileModifiedAt.current = source === 'save' ? fileModifiedAt : undefined;
     setUsingSavedProfile(source === 'profile');
     setImportedSave(save);
     setRefreshError(null);
@@ -418,6 +423,7 @@ function App() {
   function updateSaveLocation(location: SaveDirectoryPreference) {
     if (location.directory !== saveLocation?.directory || location.fileName !== saveLocation?.fileName) {
       characterSelection.current.revision++;
+      loadedFileModifiedAt.current = undefined;
     }
     setSaveLocation(location);
     try {
@@ -428,20 +434,23 @@ function App() {
   }
 
   async function refreshSelectedSave(automatic = false) {
-    if (!saveLocation?.directory || !saveLocation.fileName || !isTauri() || refreshInProgress.current) return;
+    if (!saveLocation?.directory || !saveLocation.fileName || !folderAccess || refreshInProgress.current) return;
     if (automatic && characterSelection.current.source === 'profile') return;
     const revision = characterSelection.current.revision;
     refreshInProgress.current = true;
     setRefreshingSave(true);
     if (!automatic) setRefreshError(null);
     try {
-      const loaded = await invoke<LoadedSave>('load_save_from_directory', {
-        directory: saveLocation.directory,
-        fileName: saveLocation.fileName,
-      });
-      if (revision === characterSelection.current.revision) loadCharacter(loaded.save);
+      const folder = await rememberedSaveFolder();
+      if (!folder) throw new Error('Choose the save folder again from the import button.');
+      // Browsers forget folder access between visits; only a click may ask for it again.
+      if (!(await hasFolderPermission(folder, !automatic))) {
+        throw new Error('Click the refresh button to let the browser read the save folder again.');
+      }
+      const loaded = await loadSaveFromFolder(folder, saveLocation.fileName, automatic ? loadedFileModifiedAt.current : undefined);
+      if (loaded && revision === characterSelection.current.revision) loadCharacter(loaded.save, 'save', loaded.file.lastModified);
     } catch (error) {
-      if (revision === characterSelection.current.revision) setRefreshError(errorText(error));
+      if (revision === characterSelection.current.revision) setRefreshError(describeFolderError(error));
     } finally {
       refreshInProgress.current = false;
       setRefreshingSave(false);
@@ -497,7 +506,7 @@ function App() {
   }, [autoRefreshEnabled, saveLocation?.directory, saveLocation?.fileName]);
 
   useEffect(() => {
-    if (!autoRefreshEnabled || usingSavedProfile || !saveLocation?.directory || !saveLocation.fileName || !isTauri()) return undefined;
+    if (!autoRefreshEnabled || usingSavedProfile || !saveLocation?.directory || !saveLocation.fileName || !folderAccess) return undefined;
     const timerId = window.setInterval(() => {
       void refreshSelectedSave(true);
     }, autoRefreshSeconds * 1000);
@@ -552,10 +561,10 @@ function App() {
         <header className="topbar">
           <div className="breadcrumbs"><span>PLANNER</span><span className="crumb-slash">/</span><strong>{navigation.find(({ view }) => view === activeView)?.label.toUpperCase()}</strong></div>
           <div className="topbar-actions">
-            <span className="data-status"><span className="status-dot" /> DATASET BUILD 26724394</span>
+            <span className="data-status" title={gameData.active ? `Game data imported ${new Date(gameData.active.importedAt).toLocaleString()}` : 'Bundled planner data'}><span className="status-dot" /> {gameData.active ? gameDataLabel(gameData.active).toUpperCase() : `DATASET BUILD ${bundledDatasetBuild}`}</span>
             {importedSave && <span className="save-location-label" title={importedSave.name}>{importedSave.name}</span>}
-            <button className="icon-button" type="button" title="Choose save directory or import a save" aria-label="Choose save directory or import a save" onClick={() => setSaveImportOpen(true)}><FolderOpen size={17} /></button>
-            <button className="icon-button" type="button" title={saveLocation?.fileName ? `Refresh ${saveLocation.fileName}` : 'Choose a save directory and file first'} aria-label="Refresh selected save" disabled={!isTauri() || !saveLocation?.fileName || refreshingSave} onClick={() => void refreshSelectedSave()}>
+            <button className="icon-button" type="button" title="Choose save folder or import a save" aria-label="Choose save folder or import a save" onClick={() => setSaveImportOpen(true)}><FolderOpen size={17} /></button>
+            <button className="icon-button" type="button" title={!folderAccess ? 'Automatic save refresh needs a Chromium browser' : saveLocation?.fileName ? `Refresh ${saveLocation.fileName}` : 'Choose a save folder and file first'} aria-label="Refresh selected save" disabled={!folderAccess || !saveLocation?.fileName || refreshingSave} onClick={() => void refreshSelectedSave()}>
               <RefreshCw className={refreshingSave ? 'spinning' : ''} size={16} />
             </button>
           </div>
@@ -576,7 +585,7 @@ function App() {
         /> : activeView === 'settings' ? <div className="content-wrap settings-view">
           <section className="page-heading">
             <div className="heading-icon"><Cog size={21} /></div>
-            <div><p className="eyebrow">LOCAL PREFERENCES</p><h1>Settings</h1><p className="heading-subtitle">Customize the planner’s appearance and save refresh.</p></div>
+            <div><p className="eyebrow">LOCAL PREFERENCES</p><h1>Settings</h1><p className="heading-subtitle">Appearance, game data and save refresh.</p></div>
           </section>
           <section className="settings-section" aria-labelledby="appearance-title">
             <div className="settings-section-heading"><h2 id="appearance-title">Appearance</h2></div>
@@ -591,10 +600,11 @@ function App() {
             </label>
             {colorSchemeError && <p className="setting-hint" role="status">The color scheme could not be saved on this device.</p>}
           </section>
+          <GameDataSettings state={gameData} bundledBuild={bundledDatasetBuild} />
           <section className="settings-section" aria-labelledby="save-refresh-title">
             <div className="settings-section-heading"><span className="section-kicker">SAVE SYNC</span><h2 id="save-refresh-title">Character save</h2></div>
             <label className="setting-row" htmlFor="auto-refresh-save">
-              <span className="setting-copy"><strong>Automatically refresh selected save</strong><small>Re-read the selected file and update imported character data while the app is open.</small></span>
+              <span className="setting-copy"><strong>Automatically refresh selected save</strong><small>Re-read the selected file while the planner is open. Unchanged files are skipped, so short intervals are cheap.</small></span>
               <input id="auto-refresh-save" className="setting-checkbox" type="checkbox" checked={autoRefreshEnabled} onChange={(event) => updateAutoRefresh(event.target.checked)} />
             </label>
             <label className="setting-row refresh-interval-setting">
@@ -616,15 +626,18 @@ function App() {
             </label>
             {refreshIntervalError && <p id="refresh-interval-error" className="setting-hint" role="status">{refreshIntervalError}</p>}
             <div className="setting-detail"><span>SELECTED FILE</span><strong>{saveLocation?.fileName || 'No save selected'}</strong></div>
-            <div className="setting-detail"><span>DIRECTORY</span><strong className="setting-path">{saveLocation?.directory || 'Choose a save directory from the import button'}</strong></div>
+            <div className="setting-detail"><span>FOLDER</span><strong className="setting-path">{saveLocation?.directory || 'Choose a save folder from the import button'}</strong></div>
+            {!folderAccess && <p className="setting-hint">This browser cannot keep access to the save folder, so automatic refresh is off. Use Chrome, Edge, Brave or Arc for live refresh.</p>}
             {autoRefreshEnabled && (!saveLocation?.directory || !saveLocation.fileName)
               ? <p className="setting-hint">Select a save file before automatic refresh can start.</p>
               : autoRefreshEnabled && usingSavedProfile && <p className="setting-hint">Auto-refresh is paused while you use a saved profile.</p>}
           </section>
-          <p className="settings-privacy">Preferences and the selected path are stored on this device. Save data is only reread locally and is never uploaded.</p>
+          <p className="settings-privacy">Preferences and folder access are stored in this browser. Saves are decoded locally and are never uploaded.</p>
         </div> : activeView === 'progression' ? <Suspense fallback={<p className="content-wrap" role="status">Loading progression plans…</p>}>
           <ProgressionPlansView selectedSkill={progressionSkill} onSelectSkill={setProgressionSkill}
             save={importedSave} inventoryOverrides={inventoryOverrides} formatDuration={formatDuration} />
+        </Suspense> : activeView === 'unlocks' ? <Suspense fallback={<p className="content-wrap" role="status">Loading unlocks…</p>}>
+          <UnlocksView save={importedSave} gameData={gameData.active} onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
         </Suspense> : activeView === 'comparison' ? <Suspense fallback={<p className="content-wrap" role="status">Loading action comparison…</p>}>
           <ActionComparisonView save={importedSave} inventoryOverrides={inventoryOverrides} formatDuration={formatDuration} />
         </Suspense> : activeView === 'database' ? <Suspense fallback={<p className="content-wrap" role="status">Loading game database…</p>}>

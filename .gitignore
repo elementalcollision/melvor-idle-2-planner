@@ -14,3 +14,6 @@ save_string*
 /.agents/
 /.codex/
 /.aws/
+
+# Game data extracted from the local install (owned by the game developer; never commit)
+public/game-data/
