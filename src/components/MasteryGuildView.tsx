@@ -1,11 +1,17 @@
 import { Award, ChevronDown } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { CancelledError } from '../combat/protocol';
+import { bonusesFor, collectBonuses } from '../gamedata/bonuses';
+import type { CombatRates } from '../gamedata/combat-tasks';
 import { guildSkills, type GuildTask } from '../gamedata/mastery-guild';
 import { describeBonuses } from '../gamedata/modifiers';
 import { ProgressContext, shortId } from '../gamedata/requirements';
+import { guildOutlook } from '../gamedata/skill-plans';
+import { guildPlan, type TaskEstimate } from '../gamedata/skill-setup';
 import type { StoredGameData } from '../gamedata/store';
 import type { DecodedSave } from '../schemas/save';
-import { ProgressBar, SetupPanel, statusIcon, statusText } from './progress-ui';
+import { formatHours, ProgressBar, SetupPanel, statusIcon, statusText } from './progress-ui';
+import { useCombatClient } from './use-combat-client';
 
 interface MasteryGuildViewProps {
   save: DecodedSave | null;
@@ -18,16 +24,22 @@ interface MasteryGuildViewProps {
 
 type TaskFilter = 'open' | 'all' | 'done';
 
-function TaskRow({ task }: { task: GuildTask }) {
+const COMBAT_GUILDS = new Set(['Attack', 'Strength', 'Defence', 'Hitpoints', 'Ranged', 'Magic', 'Prayer', 'Slayer']);
+
+function TaskRow({ task, estimate }: { task: GuildTask; estimate?: TaskEstimate }) {
   const Icon = statusIcon[task.status];
   const have = task.progress ?? task.check?.have;
   const need = task.max ?? task.check?.need;
   return <li className={`guild-task ${task.status}${task.revealed ? '' : ' hidden-task'}`}>
     <Icon size={12} aria-label={statusText[task.status]} />
-    <span className="guild-task-label">{task.label}{!task.revealed && <small> — not revealed in game yet</small>}{task.check?.note && task.status !== 'met' && !need && <small> — {task.check.note}</small>}</span>
+    <span className="guild-task-label">{task.label}{!task.revealed && <small> — not revealed in game yet</small>}{task.check?.note && task.status !== 'met' && !need && <small> — {task.check.note}</small>}
+      {/* A combat task's note names the fight that was timed, so it stays beside a warning. */}
+      {estimate?.note && (!estimate.blocked || estimate.combat) && <small> — {estimate.note}</small>}
+      {estimate?.blocked && <small className="warn"> — {estimate.blocked}</small>}</span>
     {need !== undefined && need !== null && have !== undefined && have !== null && task.status !== 'met'
       ? <><ProgressBar value={have} max={need} label={task.label} /><span className="quest-goal-count">{Math.floor(have).toLocaleString()} / {need.toLocaleString()}</span></>
-      : <span /> }
+      : <><span className="guild-task-gap" /><span className="guild-task-gap" /></> }
+    <span className="guild-task-time" title={estimate?.combat ? 'With your own loadouts, on the task\'s quickest fight' : 'With your current setup, on the task\'s quickest recipe'}>{estimate?.seconds != null ? formatHours(estimate.seconds * 1000) : ''}</span>
     <span className="guild-task-points">{task.points} pt{task.points === 1 ? '' : 's'}</span>
   </li>;
 }
@@ -40,6 +52,37 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
   const [filter, setFilter] = useState<TaskFilter>('open');
 
   const overview = useMemo(() => (context ? skills.map((entity) => context.guild(entity)).filter((entry) => entry !== null) : []), [context, skills]);
+  const bonuses = useMemo(() => (context ? collectBonuses(context) : []), [context]);
+
+  // Combat tasks are timed from fights with your own loadouts, worked out in the combat worker.
+  const client = useCombatClient();
+  const [combat, setCombat] = useState<{ save: DecodedSave; rates: CombatRates | null; error: string | null } | null>(null);
+  const dataId = gameData?.id ?? null;
+  useEffect(() => {
+    if (!dataId || !save) return;
+    let live = true;
+    client.request('guildRates', dataId, save, {})
+      .then((rates) => { if (live) setCombat({ save, rates, error: null }); })
+      .catch((reason: unknown) => {
+        if (live && !(reason instanceof CancelledError)) setCombat({ save, rates: null, error: reason instanceof Error ? reason.message : String(reason) });
+      });
+    return () => { live = false; };
+  }, [client, dataId, save]);
+  const combatRates = combat?.save === save ? combat.rates : null;
+  const combatPending = !!save && !!dataId && combat?.save !== save;
+  const combatError = combat?.save === save ? combat.error : null;
+
+  const outlook = useMemo(() => (context ? guildOutlook(context, bonuses, combatRates) : []), [context, bonuses, combatRates]);
+  const [showAllOutlook, setShowAllOutlook] = useState(false);
+  // Time estimates for the selected guild's open tasks.
+  const estimates = useMemo(() => {
+    const plan = context && selected ? guildPlan(context, selected, bonusesFor(bonuses, selected), combatRates) : null;
+    return new Map((plan?.tasks ?? []).map((task) => [task.id, task]));
+  }, [context, selected, bonuses, combatRates]);
+  const combatGuild = !!selected && COMBAT_GUILDS.has(shortId(selected));
+  // Weapons suggested for stances your loadouts lack, where this guild's tasks were timed with them.
+  const weapons = useMemo(() => (combatRates?.suggestions ?? [])
+    .filter((weapon) => [...estimates.values()].some((task) => task.note?.includes(weapon.loadout))), [combatRates, estimates]);
   const rankBonuses = useMemo(() => {
     if (!context || !guild || !gameData) return new Map<string, string[]>();
     const bonuses = new Map<string, string[]>();
@@ -85,6 +128,28 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
         </div>
         {guild.uncertain > 0 && <p className="unlock-warning">{guild.uncertain} points are in tasks the save cannot settle, so the rank could be higher.</p>}
 
+        {outlook.some((entry) => entry.hours !== null) && <section className="settings-section" aria-labelledby="guild-outlook">
+          <div className="settings-section-heading"><h2 id="guild-outlook">Closest rank-ups</h2></div>
+          <p className="adv-note">Every guild's next rank, by the time its quickest open tasks take with your current setup.
+            {combatPending && ' Timing combat tasks with your loadouts…'}
+            {combatError && ` Combat tasks could not be timed: ${combatError}`}</p>
+          <ol className="guild-outlook">
+            {(showAllOutlook ? outlook : outlook.slice(0, 6)).map((entry) => <li key={entry.entity} className={entry.entity === selected ? 'selected' : ''}>
+              <button type="button" className="inline-button" onClick={() => onSelectSkill(entry.entity)}>{entry.skill}</button>
+              <span>{entry.next ? `${entry.rank} → ${entry.next}` : `${entry.rank} (top rank)`}</span>
+              <span className="quest-goal-count">{entry.next ? `${entry.pointsNeeded} pts` : ''}</span>
+              <span className="guild-task-time">{entry.hours === null ? '—' : entry.covers ? formatHours(entry.hours * 3_600_000) : `${formatHours(entry.hours * 3_600_000)}+`}</span>
+              {(entry.rewards.length > 0 || entry.note || (entry.hours !== null && !entry.covers)) && <small>
+                {entry.rewards.join('; ')}
+                {entry.note && `${entry.rewards.length > 0 ? ' · ' : ''}${entry.note}`}
+                {entry.hours !== null && !entry.covers && `${entry.rewards.length > 0 || entry.note ? ' · ' : ''}timed tasks give part of the points; the rest need other kinds of task`}
+              </small>}
+            </li>)}
+          </ol>
+          {outlook.length > 6 && <button type="button" className="inline-button" onClick={() => setShowAllOutlook((value) => !value)}>
+            {showAllOutlook ? 'Show fewer' : `Show all ${outlook.length} guilds`}</button>}
+        </section>}
+
         <section className="settings-section" aria-labelledby="guild-ranks">
           <div className="settings-section-heading"><h2 id="guild-ranks">Ranks and what they give</h2></div>
           <ol className="guild-ranks">
@@ -102,12 +167,27 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
             {(['open', 'all', 'done'] as TaskFilter[]).map((value) => <button key={value} type="button" className={filter === value ? 'selected' : ''}
               aria-pressed={filter === value} onClick={() => setFilter(value)}>{value === 'open' ? 'Not done' : value === 'all' ? 'All' : 'Done'}</button>)}
           </div>
+          {weapons.length > 0 && <div className="guild-weapons">
+            <h3>Weapons for stances your loadouts lack</h3>
+            <ul>
+              {weapons.map((weapon) => <li key={weapon.stance}>
+                <span><strong>{weapon.stance}</strong> {weapon.name}</span>
+                <span className={weapon.owned ? 'good' : 'warn'}>{weapon.owned ? 'In your bank'
+                  : `${weapon.how}${weapon.hours > 0 ? `, about ${formatHours(weapon.hours * 3_600_000)}` : ''}`}</span>
+                <small>In {weapon.base} it kills {weapon.reference} {Math.round(weapon.killsPerHour).toLocaleString()} times an hour
+                  ({Math.round(weapon.baseKillsPerHour).toLocaleString()} with the loadout as it is). Tasks that ask for {weapon.stance} are timed with it.</small>
+              </li>)}
+            </ul>
+          </div>}
           {categories.map(([category, name]) => <div key={category} className="guild-category">
             <h3>{name} <small>{tasks.find((task) => task.category === category)?.points} pts each</small></h3>
             <ul className="guild-task-list">
-              {tasks.filter((task) => task.category === category).map((task) => <TaskRow key={task.id} task={task} />)}
+              {tasks.filter((task) => task.category === category).map((task) => <TaskRow key={task.id} task={task} estimate={estimates.get(task.id)} />)}
             </ul>
           </div>)}
+          {combatGuild && <p className="adv-note">{combatPending ? 'Timing these tasks with your loadouts…'
+            : 'Combat times use your live loadout and each saved one, in every stance their weapons allow, against every enemy the task accepts. '
+              + 'Warnings mark fights the simulator does not call safe, and bosses are counted over dungeon runs. Effects, ward and lifesteal tasks are not timed.'}</p>}
         </section>
       </>}
       {overview.length > 0 && <details className="settings-section unlock-done">

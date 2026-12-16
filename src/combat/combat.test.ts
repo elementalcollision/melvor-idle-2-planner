@@ -6,6 +6,9 @@ import { parseGameData } from '../gamedata/game-data';
 import { decodeCompressedSave } from '../save/decoder';
 import type { EquipItem } from './data';
 import { analyze, catalog, CombatSession, defaultOptions, detail, overview } from './engine';
+import { combatLevel, guildRates } from './guild-rates';
+import { bonusesFor, collectBonuses } from '../gamedata/bonuses';
+import { guildPlan } from '../gamedata/skill-setup';
 import { goalValue, score, type Estimate } from './estimate';
 import { hitChance, resistance, type Derived, type FighterBase } from './fighter';
 import { ammoNeeded, setupItems } from './search';
@@ -125,5 +128,37 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
     const rows = overview(session, 'dungeons', defaultOptions());
     expect(rows).toHaveLength(names.dungeons.length);
     expect(overview(session, 'slayer', defaultOptions())).toHaveLength(Object.keys(session.profile.slayerTasks).length);
+  }, 180_000);
+
+  it.each(savePaths)('times combat guild tasks with your own loadouts for %s', async (path) => {
+    const save = await decodeCompressedSave(new Uint8Array(readFileSync(path)), async (bytes) =>
+      new Uint8Array(zlib.brotliDecompressSync(bytes, { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH })));
+    const session = new CombatSession(parseGameData(new Uint8Array(readFileSync(dataPath!))), save);
+    // Combat level is the enemy's style's level ratios, rounded down: the first golbins are level 1.
+    expect(combatLevel(session.data, session.data.enemies.get('Golbin')!)).toBe(1);
+    const rates = guildRates(session);
+    expect(rates.enemies.length).toBeGreaterThan(100);
+    expect(rates.loadouts[0].title).toMatch(/^Live/);
+    for (const entry of rates.fights) {
+      expect(rates.enemies[entry.enemy], 'fight points at an enemy').toBeDefined();
+      expect(entry.killMs).toBeGreaterThan(0);
+    }
+    // A weapon is suggested only for a stance none of the loadouts has, goes into the loadout of its style, and
+    // is one you could use now.
+    for (const weapon of rates.suggestions) {
+      expect(rates.loadouts.some((loadout) => loadout.stances.includes(weapon.stance))).toBe(false);
+      expect(rates.loadouts.find((loadout) => loadout.title === weapon.base)?.style).toBe(weapon.style);
+      const item = session.data.equipment.get(weapon.item)!;
+      expect(session.data.weaponTypes.get(item.weapon!.type)).toContain(weapon.stance);
+      expect(Object.entries(item.requirements.levels).every(([skill, need]) => (session.profile.levels[skill] ?? 1) >= need)).toBe(true);
+      expect(rates.fights.some((entry) => entry.suggested && entry.loadout === weapon.loadout && entry.stance === weapon.stance)).toBe(true);
+    }
+    // The rates cross to the page as plain data.
+    expect(structuredClone(rates)).toEqual(rates);
+    const all = collectBonuses(session.context);
+    const plan = guildPlan(session.context, 'MelvorBase:Attack', bonusesFor(all, 'MelvorBase:Attack'), rates);
+    if (plan && plan.tasks.length > 0 && rates.fights.some((entry) => entry.safe)) {
+      expect(plan.tasks.some((task) => task.combat && task.seconds !== null)).toBe(true);
+    }
   }, 180_000);
 });

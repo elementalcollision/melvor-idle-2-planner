@@ -6,6 +6,8 @@ import { useMemo, useState } from 'react';
 import { collectBonuses, affectsAction, SOURCE_LABELS, SOURCE_ORDER, type ActiveBonus } from '../gamedata/bonuses';
 import { itemIndex, type RankedSource } from '../gamedata/item-sources';
 import { ProgressContext, shortId, type RequirementResult } from '../gamedata/requirements';
+import { xpAtLevelTable } from '../data/xp-table';
+import { levelRoute, upgradeCost, type MaterialNeed, type UpgradeCost } from '../gamedata/skill-plans';
 import { recipeScope } from '../gamedata/skill-rates';
 import { setupSkills, skillSetup, slotOptions, type GearOption, type SetupSlot, type SkillSetup } from '../gamedata/skill-setup';
 import type { StoredGameData } from '../gamedata/store';
@@ -25,6 +27,32 @@ interface SkillSetupViewProps {
 }
 
 const whole = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const levelCap = xpAtLevelTable.length;
+
+/** A duration in seconds, as seconds under a minute and minutes or hours above. */
+function formatSeconds(seconds: number): string {
+  if (seconds < 59.5) return `${seconds < 9.95 ? Math.round(seconds * 10) / 10 : Math.round(seconds)} s`;
+  return formatHours(seconds * 1000);
+}
+
+/** Items against what you hold; the ones you are short of say how many you have. */
+function NeedList({ needs }: { needs: MaterialNeed[] }) {
+  return <>{needs.map((need, index) => {
+    const amount = Math.max(1, Math.round(need.need));
+    const short = need.have < amount;
+    return <span key={need.item} className={short ? 'bad' : ''}>
+      {index > 0 && ', '}{whole.format(amount)} {need.name}{short && ` (have ${whole.format(need.have)})`}
+    </span>;
+  })}</>;
+}
+
+function CostLine({ cost }: { cost: UpgradeCost | null }) {
+  if (!cost || (cost.kind === 'shop' && cost.costs.length === 0)) return null;
+  if (cost.kind === 'shop') return <span className="ss-cost">Costs <NeedList needs={cost.costs} /></span>;
+  const made = cost.yield && cost.yield >= 1.5 ? `${whole.format(cost.yield)} per ${cost.seconds ? formatSeconds(cost.seconds) : 'make'}`
+    : cost.seconds ? `${formatSeconds(cost.seconds)} each` : null;
+  return <span className="ss-cost">{cost.skill}{made && `: ${made}`}{cost.costs.length > 0 && <>, uses <NeedList needs={cost.costs} /></>}</span>;
+}
 
 function formatGain(value: number | null): string {
   if (value === null) return '—';
@@ -78,7 +106,7 @@ function SlotGrid({ slots, best, selected, onSelect }: {
   </div>;
 }
 
-function OptionRow({ option, output, onOpenItem }: { option: GearOption; output: string; onOpenItem: (item: string) => void }) {
+function OptionRow({ option, output, cost, onOpenItem }: { option: GearOption; output: string; cost: UpgradeCost | null; onOpenItem: (item: string) => void }) {
   const counted = option.bonuses.filter((bonus) => !option.uncounted.includes(bonus));
   return <li className={`ss-option${option.equipped ? ' equipped' : ''}`}>
     <div className="ss-option-head">
@@ -90,6 +118,7 @@ function OptionRow({ option, output, onOpenItem }: { option: GearOption; output:
       <span className={option.equipped || option.owned > 0 ? 'have' : ''}>{availability(option)}</span>
       {option.requirements.status === 'unmet' && <span className="bad"> · needs {unmetLabels(option.requirements)}</span>}
     </p>
+    {!option.equipped && option.owned === 0 && cost && <p className="ss-option-meta"><CostLine cost={cost} /></p>}
     {option.bonuses.length === 0 ? <p className="ss-option-bonus muted">No skill bonuses</p> : <>
       {counted.length > 0 && <p className="ss-option-bonus">{counted.map((bonus) => bonus.text).join(' · ')}</p>}
       {option.uncounted.length > 0 && <p className="ss-option-bonus muted">Also: {option.uncounted.map((bonus) => bonus.text).join(' · ')}</p>}
@@ -169,6 +198,54 @@ function GuildPanel({ setup, onOpenGuild }: { setup: SkillSetup; onOpenGuild: (e
   </section>;
 }
 
+function LevelRoutePanel({ context, setup, bonuses }: { context: ProgressContext; setup: SkillSetup; bonuses: ActiveBonus[] }) {
+  const [targets, setTargets] = useState<Record<string, number>>({});
+  const [fromBank, setFromBank] = useState(true);
+  const [allSteps, setAllSteps] = useState(false);
+  const target = targets[setup.entity] ?? Math.min(levelCap, setup.level + 5);
+  const route = useMemo(() => levelRoute(context, setup.entity, target, bonuses, { fromBank }),
+    [context, setup.entity, target, bonuses, fromBank]);
+  if (setup.level >= levelCap) return null;
+  const passive = setup.recipes.some((entry) => entry.rate?.per);
+  return <section className="cbt-panel ss-route" aria-labelledby="ss-route">
+    <div className="cbt-panel-head">
+      <div>
+        <h2 id="ss-route">{passive ? `Levelling ${setup.skill}` : `Fastest way to level ${target}`}</h2>
+        {!passive && <p>The best XP per hour at each level with your current setup, switching recipe when a better one opens.</p>}
+      </div>
+      {!passive && <div className="ss-route-controls">
+        <label><span className="field-label">TARGET LEVEL</span>
+          <input type="number" min={setup.level + 1} max={levelCap} value={target}
+            onChange={(event) => {
+              const value = Math.round(Number(event.target.value));
+              if (Number.isFinite(value)) setTargets((current) => ({ ...current, [setup.entity]: Math.min(levelCap, Math.max(setup.level + 1, value)) }));
+            }} />
+        </label>
+        <label className="ss-check"><input type="checkbox" checked={fromBank} onChange={(event) => setFromBank(event.target.checked)} />
+          Only what my bank can supply</label>
+      </div>}
+    </div>
+    {passive ? <p className="adv-note">{setup.skill} XP depends on how many {setup.skill === 'Farming' ? 'plots' : 'animals'} you run, so there is no single route. The recipe picker above shows XP per {setup.skill === 'Farming' ? 'plot' : 'animal'}.</p>
+      : !route || route.steps.length === 0 ? <p className="adv-note">{fromBank ? 'Your bank cannot supply a full level of any recipe with a rate model. Untick the box to plan with every recipe.' : `${setup.skill} has no rate model yet.`}</p>
+      : <>
+        <p className="ss-quickest">Level <strong>{route.target}</strong> in about <strong>{formatHours(route.seconds * 1000)}</strong>, {whole.format(route.xp)} XP from level {route.from}.
+          {route.stuck !== null && <> The route stops at level {route.stuck}: {fromBank ? 'your bank runs out of materials for every open recipe there. Untick the box to plan as if you had more.' : 'no open recipe covers it.'}</>}</p>
+        <ol className="ss-route-steps">
+          {(allSteps ? route.steps : route.steps.slice(0, 10)).map((step) => <li key={`${step.from}-${step.recipe.id}`}>
+            <span className="ss-route-levels">{step.to > step.from ? `Lv ${step.from} → ${step.to}` : `Part of Lv ${step.from}`}</span>
+            <strong>{step.recipe.name}</strong>
+            <span className="ss-gain">{whole.format(step.xpPerHour)} XP/h</span>
+            <span className="ss-task-time">{formatHours(step.seconds * 1000)}</span>
+            <small>{whole.format(step.actions)} actions{step.materials.length > 0 && <> · uses <NeedList needs={step.materials} /></>}</small>
+          </li>)}
+        </ol>
+        {route.steps.length > 10 && <button type="button" className="inline-button" onClick={() => setAllSteps((value) => !value)}>
+          {allSteps ? 'Show fewer steps' : `Show all ${route.steps.length} steps`}</button>}
+        <p className="adv-note">{fromBank ? 'The route takes the best recipe until your bank runs out of its materials, then the next best. ' : 'Materials are counted against your bank as it is now. '}Products of earlier steps are not added back. Thieving and Agility success use your current levels.</p>
+      </>}
+  </section>;
+}
+
 function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOpenGuild, onImportSave, onOpenSettings }: SkillSetupViewProps) {
   const context = useMemo(() => (save && gameData ? new ProgressContext(save, gameData.data) : null), [save, gameData]);
   const bonuses = useMemo(() => (context ? collectBonuses(context) : []), [context]);
@@ -195,15 +272,23 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
     return map;
   }, [options]);
   // Each item once, in the slot where it helps most.
-  const upgrades = setup ? setup.slots.flatMap((slot) => (best.get(slot.id) ? [{ slot, option: best.get(slot.id)! }] : []))
+  const upgrades = useMemo(() => (setup ? setup.slots.flatMap((slot) => (best.get(slot.id) ? [{ slot, option: best.get(slot.id)! }] : []))
     .sort((a, b) => bestGain(b.option) - bestGain(a.option))
-    .filter((entry, index, list) => list.findIndex((other) => other.option.item === entry.option.item) === index) : [];
+    .filter((entry, index, list) => list.findIndex((other) => other.option.item === entry.option.item) === index) : []), [setup, best]);
   const slot = setup?.slots.find((entry) => entry.id === selectedSlot) ?? setup?.slots.find((entry) => best.get(entry.id)) ?? setup?.slots[0] ?? null;
   const slotList = slot ? options.get(slot.id) ?? [] : [];
   const reference = setup?.reference ?? null;
   const pickable = setup?.recipes.filter((entry) => entry.xpPerHour !== null) ?? [];
   const per = reference?.rate?.per ? ` per ${reference.rate.per}` : '';
   const output = reference?.rate?.output ?? 'items';
+  // What it takes to get each item shown: its recipe's time and ingredients, or its shop price.
+  const costs = useMemo(() => {
+    const map = new Map<string, UpgradeCost | null>();
+    if (!context) return map;
+    const shown = [...slotList, ...upgrades.map((entry) => entry.option)];
+    for (const option of shown) if (!map.has(option.item)) map.set(option.item, upgradeCost(context, option.source, bonuses));
+    return map;
+  }, [context, slotList, upgrades, bonuses]);
 
   return <div className="content-wrap ss-view">
     <section className="page-heading">
@@ -256,7 +341,7 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
               <h3>{slot.name}{slot.locked ? ' (locked)' : ''} <small>{slotList.length} item{slotList.length === 1 ? '' : 's'} fit</small></h3>
               {slot.locked && <p className="adv-note">Opens with {unmetLabels(slot.locked)}. Gains show what an item would add once it is open.</p>}
               {slotList.length === 0 ? <p className="adv-note">No items fit this slot in the current game data.</p>
-                : <ul>{slotList.map((option) => <OptionRow key={option.item} option={option} output={output} onOpenItem={onOpenItem} />)}</ul>}
+                : <ul>{slotList.map((option) => <OptionRow key={option.item} option={option} output={output} cost={costs.get(option.item) ?? null} onOpenItem={onOpenItem} />)}</ul>}
             </div>}
           </section>
 
@@ -269,11 +354,14 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
                   <button type="button" className="inline-button" onClick={() => setSelectedSlot(target.id)}>{option.name}</button>
                   <span className="ss-gain good">{formatGain(bestGain(option))} {(option.xpGain ?? 0) >= (option.outputGain ?? 0) ? 'XP' : output}</span>
                   <small>{target.name}{target.locked ? ' (locked)' : ''} · {availability(option)}</small>
+                  {option.owned === 0 && costs.get(option.item) && <small><CostLine cost={costs.get(option.item)!} /></small>}
                 </li>)}</ol>}
             </section>
             <GuildPanel setup={setup} onOpenGuild={onOpenGuild} />
           </div>
         </div>
+
+        {context && <LevelRoutePanel context={context} setup={setup} bonuses={bonuses} />}
 
         <section className="cbt-panel" aria-labelledby="ss-sources">
           <div className="cbt-panel-head"><div><h2 id="ss-sources">Where your {setup.skill} bonuses come from</h2>

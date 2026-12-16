@@ -718,7 +718,21 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .guild-category h3 { margin: 0 0 6px; color: var(--soft); font: 10px var(--mono); text-transform: uppercase; }
 .guild-category h3 small { color: var(--muted); text-transform: none; }
 .guild-task-list { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
-.guild-task { display: grid; grid-template-columns: 14px minmax(0, 1fr) minmax(60px, 140px) 150px 44px; gap: 8px; align-items: center; padding: 4px 6px; font-size: 11px; }
+.guild-task { display: grid; grid-template-columns: 14px minmax(0, 1fr) minmax(60px, 140px) 150px 64px 44px; gap: 8px; align-items: center; padding: 4px 6px; font-size: 11px; }
+.guild-weapons { margin: 4px 0 18px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.guild-weapons h3 { margin: 0 0 8px; font-size: 13px; }
+.guild-weapons ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.guild-weapons li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; font-size: 13px; }
+.guild-weapons li small { grid-column: 1 / -1; color: var(--muted); }
+.guild-weapons .good { color: var(--good); }
+.guild-weapons .warn { color: var(--warn); }
+.guild-task-time { color: var(--teal); font: 10px var(--mono); text-align: right; white-space: nowrap; }
+.guild-task small.warn { color: var(--warn); }
+.guild-outlook { display: grid; gap: 0; margin: 10px 0 8px; padding: 0; list-style: none; }
+.guild-outlook li { display: grid; grid-template-columns: 110px minmax(0, 1fr) 60px 90px; gap: 3px 10px; align-items: baseline; padding: 7px 6px; font-size: 11px; border-bottom: 1px solid color-mix(in srgb, var(--line), transparent 40%); }
+.guild-outlook li.selected { background: color-mix(in srgb, var(--lime), transparent 92%); }
+.guild-outlook li > span:nth-child(2) { color: var(--soft); }
+.guild-outlook small { grid-column: 2 / -1; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .guild-task:nth-child(odd) { background: var(--page, #101210); }
 .guild-task.met { color: var(--good); }
 .guild-task.unknown { color: var(--soft); }
@@ -766,8 +780,11 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
   .adv-source-access { grid-column: 2; }
   .quest-card-heading { grid-template-columns: 90px minmax(0, 1fr) 18px; }
   .quest-meta { display: none; }
-  .guild-task { grid-template-columns: 14px minmax(0, 1fr) 44px; }
-  .guild-task .adv-progress, .guild-task .quest-goal-count { display: none; }
+  .guild-task { grid-template-columns: 14px minmax(0, 1fr) 56px 44px; }
+.guild-outlook li { grid-template-columns: 90px minmax(0, 1fr) 70px; }
+.guild-outlook li > .quest-goal-count { display: none; }
+.guild-outlook small { grid-column: 1 / -1; }
+  .guild-task .adv-progress, .guild-task .quest-goal-count, .guild-task-gap { display: none; }
   .guild-overview li { grid-template-columns: 100px minmax(0, 1fr) 70px; }
   .guild-overview li > span:nth-child(2) { display: none; }
 }
@@ -1139,6 +1156,20 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .ss-sources li > span { color: var(--soft); font-size: 10px; }
 .ss-sources li .muted { color: var(--muted); }
 
+.ss-cost { color: var(--soft); }
+.ss-cost .bad, .ss-route-steps .bad { color: var(--warn); }
+.ss-route-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; }
+.ss-route-controls label { display: grid; gap: 4px; }
+.ss-route-controls input[type="number"] { width: 84px; padding: 6px 8px; color: var(--text); font: 12px var(--mono); background: var(--surface-raised); border: 1px solid var(--line); }
+.ss-route-controls .ss-check { display: flex; align-items: center; gap: 6px; color: var(--soft); font-size: 11px; }
+.ss-route-steps { display: grid; margin: 0; padding: 0; list-style: none; }
+.ss-route-steps li { display: grid; grid-template-columns: 96px minmax(0, 1fr) 110px 90px; gap: 3px 12px; align-items: baseline; padding: 8px 0; font-size: 12px; border-bottom: 1px solid color-mix(in srgb, var(--line), transparent 40%); }
+.ss-route-steps li:last-child { border-bottom: 0; }
+.ss-route-steps strong { font-weight: 500; }
+.ss-route-steps .ss-task-time { grid-area: auto; }
+.ss-route-levels { color: var(--muted); font: 10px var(--mono); }
+.ss-route-steps small { grid-column: 2 / -1; color: var(--muted); font-size: 10px; line-height: 1.5; }
+
 @media (max-width: 1000px) {
   .ss-layout { grid-template-columns: minmax(0, 1fr); }
   .ss-reference { grid-template-columns: minmax(0, 1fr); }
@@ -1148,6 +1179,9 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
   .ss-option-head .ss-gain:last-child { grid-column: 2; }
   .ss-tasks li { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label points" "time time" "bar count"; }
   .ss-task-time { text-align: left; }
+  .ss-route-steps li { grid-template-columns: minmax(0, 1fr) auto; }
+  .ss-route-levels { grid-column: 1 / -1; }
+  .ss-route-steps small { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ss-slot { transition: none; }

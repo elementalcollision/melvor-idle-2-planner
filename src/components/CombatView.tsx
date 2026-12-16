@@ -1,11 +1,12 @@
 import { ChevronDown, RotateCcw, Search, SlidersHorizontal, Swords, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   defaultOptions, MAX_LEVEL, type Analysis, type Catalog, type CombatOptions, type Detail, type OverviewRow, type PoolKind, type Target,
 } from '../combat/engine';
 import type { Goal, Preference } from '../combat/estimate';
 import type { Setup } from '../combat/fighter';
-import { CancelledError, CombatClient } from '../combat/protocol';
+import { CancelledError } from '../combat/protocol';
+import { useCombatClient } from './use-combat-client';
 import type { DontUseKind, StyleChoice } from '../combat/search';
 import type { StoredGameData } from '../gamedata/store';
 import type { DecodedSave } from '../schemas/save';
@@ -74,13 +75,6 @@ function loadOptions(): CombatOptions {
   } catch {
     return defaultOptions();
   }
-}
-
-function useCombatClient(): CombatClient {
-  const client = useRef<CombatClient | null>(null);
-  client.current ??= new CombatClient();
-  useEffect(() => () => client.current?.dispose(), []);
-  return client.current;
 }
 
 function CombatView({ save, gameData, route, onRoute, onOpenItem, onImportSave, onOpenSettings }: CombatViewProps) {
