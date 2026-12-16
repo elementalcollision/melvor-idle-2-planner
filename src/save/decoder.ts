@@ -270,28 +270,6 @@ function parseInventory(payload: Uint8Array): Bank {
   throw new SaveFormatError('Bank inventory layout is not recognized.');
 }
 
-function parseToolbelt(payload: Uint8Array): Record<string, string> {
-  const reader = new Reader(payload);
-  const slots: Record<string, string> = {};
-  for (const [slot, bytes] of reader.table()) {
-    const entry = new Reader(bytes);
-    const quantity = entry.i32();
-    const present = entry.byte();
-    if (present === 1 && quantity > 0) {
-      const item = entry.string();
-      if (!validId(item) || !validId(slot)) throw new SaveFormatError('Toolbelt identifier is invalid.');
-      slots[slot] = item;
-    } else if (present !== 0) {
-      throw new SaveFormatError('Toolbelt slot presence or quantity is invalid.');
-    }
-    entry.expectEmpty('Toolbelt slot');
-  }
-  // Saved toolbelt loadouts follow; the sampled saves have none.
-  if (reader.i32() !== 0) throw new SaveFormatError('Toolbelt trailer has an unsupported layout.');
-  reader.expectEmpty('Toolbelt');
-  return slots;
-}
-
 function parseAgilityTechniques(payload: Uint8Array): Record<string, number> {
   const reader = new Reader(payload);
   const techniques: Record<string, number> = {};
@@ -558,7 +536,8 @@ function readToolbeltSlots(reader: Reader): ToolbeltSlots {
   for (const [slot, bytes] of reader.table()) {
     const entry = new Reader(bytes);
     const quantity = entry.i32();
-    const item = readOptionalId(entry, 'Combat toolbelt');
+    const item = readOptionalId(entry, 'Toolbelt');
+    if (!validId(slot)) throw new SaveFormatError('Toolbelt slot id is invalid.');
     if (item && quantity > 0) slots[slot] = { item, quantity };
     entry.expectEmpty('Combat toolbelt slot');
   }
@@ -892,9 +871,17 @@ export function parseDecompressedSave(data: Uint8Array): DecodedSave {
           save.deedreeNodes = deedree ? [...new Set([...deedree.minorNodes, ...deedree.majorNodes])].sort() : [];
           save.astrologyConstellations = constellations;
         });
-      } else if (component === 'Toolbelt' && entityName in TOOLBELT_SKILLS) {
-        const key = TOOLBELT_SKILLS[entityName as keyof typeof TOOLBELT_SKILLS];
-        optional(() => { save[key] = parseToolbelt(payload); });
+      } else if (component === 'Toolbelt' && entityName !== 'MelvorBase:Combat') {
+        // Every skill's toolbelt shares the combat toolbelt's layout: active slots, then saved loadouts.
+        optional(() => {
+          const { active } = parseCombatToolbelt(payload);
+          (save.toolbelts ??= {})[entityName] = active;
+          // The older per-skill fields hold the same slots as plain item ids.
+          if (entityName in TOOLBELT_SKILLS) {
+            save[TOOLBELT_SKILLS[entityName as keyof typeof TOOLBELT_SKILLS]] = Object.fromEntries(
+              Object.entries(active).map(([slot, { item }]) => [slot, item]));
+          }
+        });
       } else {
         unknown();
       }

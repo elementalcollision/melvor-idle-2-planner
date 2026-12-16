@@ -1,4 +1,7 @@
 import { Activity, BookOpen, ChartNoAxesCombined, ChevronDown, CircleHelp, Cog, FolderOpen, Leaf, RefreshCw, ShieldCheck, Sparkles, TreePine } from 'lucide-react';
+import { collectBonuses } from './gamedata/bonuses';
+import { ProgressContext } from './gamedata/requirements';
+import { calculatorBonuses } from './gamedata/skill-setup';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { version as plannerVersion } from '../package.json';
 import { calculateActionPlan, type CalculationResult, type SkillAction } from './calculator';
@@ -18,7 +21,7 @@ import { useLocalSave } from './save/useLocalSave';
 import { describeFolderError, hasFolderPermission, loadSaveFromFolder, rememberedSaveFolder, supportsFolderAccess } from './save/save-folder';
 import SkillDashboard, { skillIcons } from './components/SkillDashboard';
 import { TrainingDamageSummary, TrainingFoodFields, type TrainingFoodSettings } from './components/TrainingFood';
-import { calculateAgilityPlan } from './data/agility';
+import { calculateAgilityPlan, type AgilityModifiers } from './data/agility';
 import { astrologyObservationSeconds, availableAstrologyNodes, calculateAstrologyPlan, nextAstrologyThreshold, resolveAstrologyProgress, resolveAstrologyTelescopes } from './data/astrology';
 import { expectedArtisanSteps } from './data/artisan';
 import { resolveBeastcraftingStations } from './data/beastcrafting';
@@ -47,6 +50,7 @@ const UnlocksView = lazy(() => import('./components/UnlocksView'));
 const AdvisorView = lazy(() => import('./components/AdvisorView'));
 const QuestsView = lazy(() => import('./components/QuestsView'));
 const MasteryGuildView = lazy(() => import('./components/MasteryGuildView'));
+const SkillSetupView = lazy(() => import('./components/SkillSetupView'));
 const ItemSourcesView = lazy(() => import('./components/ItemSourcesView'));
 const HuntingJournalView = lazy(() => import('./components/HuntingJournalView'));
 const CombatView = lazy(() => import('./components/CombatView'));
@@ -211,6 +215,7 @@ function App() {
   const [guildSkill, setGuildSkill] = useState<string | null>(initialRoute?.view === 'guild' && initialRoute.detail ? `MelvorBase:${initialRoute.detail}` : null);
   const [sourceItem, setSourceItem] = useState<string | null>(initialRoute?.view === 'items' ? initialRoute.detail : null);
   const [combatRoute, setCombatRoute] = useState<string | null>(initialRoute?.view === 'combat' ? initialRoute.detail : null);
+  const [setupSkill, setSetupSkill] = useState<string | null>(initialRoute?.view === 'skills' && initialRoute.detail ? `MelvorBase:${initialRoute.detail}` : null);
   const [journalRevision, setJournalRevision] = useState(0);
   const [passiveAction, setPassiveAction] = useState<{ skill: 'Farming' | 'Ranching'; id: string }>();
   const [colorScheme, setColorScheme] = useState(readColorScheme);
@@ -234,6 +239,14 @@ function App() {
   const calculator = calculatorData.calculators[calculatorSkill];
   const setup = training[calculatorSkill] ?? {};
   const action = calculator.actions.find((item) => item.id === setup.actionId) ?? calculator.actions[0];
+  // Bonuses read from the save and the game data. Where they cover the action, the older
+  // per-skill readers below (which only understand some save versions) stand down.
+  const bonusContext = useMemo(() => (importedSave && gameData.active ? new ProgressContext(importedSave, gameData.active.data) : null), [importedSave, gameData.active]);
+  const saveBonuses = useMemo(() => (bonusContext ? collectBonuses(bonusContext) : []), [bonusContext]);
+  const engineBonuses = useMemo(() => (bonusContext ? calculatorBonuses(bonusContext, saveBonuses, calculatorSkill, action.id) : null),
+    [bonusContext, saveBonuses, calculatorSkill, action.id]);
+  const engine = useImportedBonuses ? engineBonuses : null;
+  const legacyBonuses = useImportedBonuses && !engineBonuses;
   const woodcutting = 'category' in action ? action : null;
   const fishing = 'minSeconds' in action ? action : null;
   const mining = 'hitTiming' in action ? action : null;
@@ -242,7 +255,7 @@ function App() {
   const herblore = 'brewTiming' in action ? action : null;
   const artisan = 'secondsPerStep' in action ? action : null;
   const beastcrafting = calculatorSkill === 'Beastcrafting';
-  const beastcraftingStations = beastcrafting && useImportedBonuses ? resolveBeastcraftingStations(importedSave) : null;
+  const beastcraftingStations = beastcrafting && legacyBonuses ? resolveBeastcraftingStations(importedSave) : null;
   const thieving = 'perception' in action ? action : null;
   const agility = 'obstacles' in action ? action : null;
   const agilitySettings = setup.agility;
@@ -257,41 +270,43 @@ function App() {
   const currentKnowledge = knowledgeOverride ?? constellationProgress?.knowledge ?? 0;
   const nextKnowledgeThreshold = astrology ? nextAstrologyThreshold(currentKnowledge) : undefined;
   const targetKnowledge = astrologySettings?.targetByConstellation?.[action.id] ?? nextKnowledgeThreshold ?? currentKnowledge;
-  const knowledgeBonus = (astrologySettings?.knowledgeBonus ?? 0) + (telescopeBonuses?.knowledge ?? 0)
+  const knowledgeBonus = (astrologySettings?.knowledgeBonus ?? 0) + (telescopeBonuses?.knowledge ?? 0) + (engine?.knowledgePercent ?? 0)
     + (useImportedBonuses ? minorNodes * 2 : 0);
   const knowledgeTarget = astrology && setup.targetMode === 'knowledge' ? targetKnowledge : undefined;
   const hunting = 'hunt' in action ? action : null;
   const huntingSettings = setup.hunting ?? {};
   const useHuntingBait = huntingSettings.useBait ?? false;
-  const journalLevel = huntingSettings.journalLevels?.[action.id] ?? 1;
+  const journalLevel = huntingSettings.journalLevels?.[action.id] ?? (useImportedBonuses ? engineBonuses?.journalLevel : null) ?? 1;
   const thievingSettings = setup.thieving ?? {};
   const { bonusStealth = 0, damageAvoidance = 0 } = thievingSettings;
-  const perceptionDistractions = thieving && useImportedBonuses
+  const perceptionDistractions = thieving && legacyBonuses
     ? resolveThievingPerceptionDistractions(thieving, importedSave)
     : [];
-  const perceptionBonusPercentage = perceptionDistractions.reduce((total, { percentage }) => total + percentage, 0);
-  const stealthEquipment = thieving && useImportedBonuses ? resolveThievingStealthEquipment(importedSave) : [];
-  const totalBonusStealth = stealthEquipment.reduce((total, { stealth }) => total + stealth, bonusStealth);
+  const perceptionBonusPercentage = perceptionDistractions.reduce((total, { percentage }) => total + percentage, engine?.thievingPerceptionPercent ?? 0);
+  const stealthEquipment = thieving && legacyBonuses ? resolveThievingStealthEquipment(importedSave) : [];
+  const totalBonusStealth = stealthEquipment.reduce((total, { stealth }) => total + stealth, bonusStealth + (engine?.thievingStealth ?? 0));
   const ActionIcon = woodcutting ? TreePine : skillIcons[calculatorSkill];
   const productRolls = firemaking?.drops ?? artisan?.productRolls;
-  const rates = woodcutting ? resolveWoodcuttingRates(woodcutting, importedSave, useImportedBonuses) : null;
+  const rates = woodcutting ? resolveWoodcuttingRates(woodcutting, importedSave, legacyBonuses) : null;
   const { importedBonuses, deedree, shopBonuses, mastery, healthReduction = 0, activeEffects = [], bushOutputBonus = 0 } = rates ?? {};
   const currentXp = setup.xpOverride ?? selectedProgress?.xp ?? 0;
   const targetMode = setup.targetMode ?? 'level';
   const flatBonus = Math.max(-action.baseXp + 0.1, setup.flatBonus ?? 0);
   const percentageBonus = setup.xpBonus ?? 0;
-  const totalPercentageBonus = (rates?.xpPercentage ?? telescopeBonuses?.xp ?? 0) + percentageBonus;
+  const totalPercentageBonus = (engine?.xpPercent ?? rates?.xpPercentage ?? telescopeBonuses?.xp ?? 0) + percentageBonus;
   const manualDoubling = setup.doublingBonus ?? 0;
-  const doublingPercentage = rates?.doublingPercentage ?? Math.min(100, manualDoubling + (beastcraftingStations?.doubling ?? 0));
+  const doublingPercentage = engine ? Math.min(100, engine.doublingPercent + manualDoubling)
+    : rates?.doublingPercentage ?? Math.min(100, manualDoubling + (beastcraftingStations?.doubling ?? 0));
   const manualStepSkipping = setup.stepSkippingChance ?? 0;
-  const stepSkippingChance = Math.min(100, manualStepSkipping + (beastcraftingStations?.stepSkipping ?? 0));
+  const stepSkippingChance = Math.min(100, manualStepSkipping + (engine?.stepSkippingPercent ?? beastcraftingStations?.stepSkipping ?? 0));
   const artisanSteps = artisan ? expectedArtisanSteps(artisan.steps, stepSkippingChance / 100) : null;
-  const effectiveInterval = artisan && artisanSteps !== null
+  const intervalFactor = engine?.intervalFactor ?? 1;
+  const effectiveInterval = (artisan && artisanSteps !== null
     ? artisanSteps * artisan.secondsPerStep
     : astrology ? astrologyObservationSeconds(action.intervalSeconds, Math.min(99, (telescopeBonuses?.intervalReduction ?? 0) + (astrologySettings?.intervalReduction ?? 0)))
-      : rates?.intervalSeconds ?? action.intervalSeconds;
-  const primaryQuantityBonus = rates?.primaryQuantityBonus ?? 0;
-  const cookingProficiencyBonus = setup.cookingProficiencyBonus ?? 0;
+      : rates?.intervalSeconds ?? action.intervalSeconds) * intervalFactor;
+  const primaryQuantityBonus = engine?.flatProduct ?? rates?.primaryQuantityBonus ?? 0;
+  const cookingProficiencyBonus = (setup.cookingProficiencyBonus ?? 0) + (engine?.cookingProficiency ?? 0);
   const primaryProduct = action.outputs[0];
   const planningInventory = useMemo(() => mergePlanningInventory(importedSave?.bank.items, inventoryOverrides), [importedSave, inventoryOverrides]);
   const huntingTrap = hunting ? selectedHuntingTrap(hunting, huntingSettings, planningInventory) : null;
@@ -335,10 +350,22 @@ function App() {
     };
     if (cooking) return calculateCookingPlan({ ...input, action: cooking }, cookingProficiencyBonus);
     if (thieving) return calculateThievingPlan({ ...input, action: thieving }, totalBonusStealth, damageAvoidance / 100, perceptionBonusPercentage);
-    if (agility) return calculateAgilityPlan({ ...input, action: agility }, startingAgilityXp(agilitySettings ?? {}, importedTechniqueXp), {
-      ...agilitySettings?.modifiers, damageAvoidance: (agilitySettings?.damageAvoidance ?? 0) / 100,
-    });
-    if (hunting) return calculateHuntingPlan({ ...input, action: hunting }, huntingTrap, useHuntingBait, journalLevel);
+    if (agility) {
+      // Modifiers typed in add to the ones read from the save.
+      const typed: AgilityModifiers = { ...agilitySettings?.modifiers, damageAvoidance: (agilitySettings?.damageAvoidance ?? 0) / 100 };
+      const read: AgilityModifiers = engine?.agility ?? {};
+      const modifiers = Object.fromEntries([...new Set([...Object.keys(typed), ...Object.keys(read)])].map((key) => {
+        const total = (typed[key as keyof AgilityModifiers] ?? 0) + (read[key as keyof AgilityModifiers] ?? 0);
+        // Difficulty reduction is in points; the rest are chances or shares.
+        return [key, key === 'difficultyReduction' ? total : Math.min(key === 'intervalReduction' ? 0.95 : 1, total)];
+      })) as AgilityModifiers;
+      return calculateAgilityPlan({ ...input, action: agility }, startingAgilityXp(agilitySettings ?? {}, importedTechniqueXp), modifiers);
+    }
+    if (hunting) {
+      // The Hunting plan times each catch itself; the save's speed bonuses scale it.
+      const huntingPlan = calculateHuntingPlan({ ...input, action: hunting }, huntingTrap, useHuntingBait, journalLevel);
+      return { ...huntingPlan, trainingSeconds: huntingPlan.trainingSeconds * intervalFactor, secondsPerCatch: huntingPlan.secondsPerCatch * intervalFactor };
+    }
     if (astrology) return calculateAstrologyPlan({ ...input, action: astrology }, currentKnowledge, knowledgeBonus, knowledgeTarget);
     const actionPlan = calculateActionPlan({
       ...input,
@@ -352,8 +379,8 @@ function App() {
         ],
       },
     });
-    return herblore ? { ...actionPlan, trainingSeconds: brewingSeconds(herblore.brewTiming, actionPlan.actions) } : actionPlan;
-  }, [action, agility, agilitySettings, importedTechniqueXp, astrology, currentKnowledge, knowledgeBonus, knowledgeTarget, cooking, herblore, thieving, hunting, huntingTrap, useHuntingBait, journalLevel, totalBonusStealth, damageAvoidance, perceptionBonusPercentage, cookingProficiencyBonus, currentXp, flatBonus, totalPercentageBonus, doublingPercentage, effectiveInterval, planningInventory, primaryQuantityBonus, extraProducts, targetXp]);
+    return herblore ? { ...actionPlan, trainingSeconds: brewingSeconds(herblore.brewTiming, actionPlan.actions) * intervalFactor } : actionPlan;
+  }, [action, agility, agilitySettings, importedTechniqueXp, astrology, currentKnowledge, knowledgeBonus, knowledgeTarget, cooking, herblore, thieving, hunting, huntingTrap, useHuntingBait, journalLevel, totalBonusStealth, damageAvoidance, perceptionBonusPercentage, cookingProficiencyBonus, currentXp, flatBonus, totalPercentageBonus, doublingPercentage, effectiveInterval, intervalFactor, engine, planningInventory, primaryQuantityBonus, extraProducts, targetXp]);
   const cookingPlan = 'budgetedAttempts' in plan ? plan : null;
   const thievingPlan = 'startingStealth' in plan ? plan : null;
   const agilityPlan = 'expectedStarts' in plan ? plan : null;
@@ -376,11 +403,11 @@ function App() {
   const prayerPointsOwned = importedSave ? BigInt(importedSave.wallet.PrayerPoints ?? '0') : null;
   const primaryOutput = (primaryResult?.produced ?? 0) + (overgrowth?.expectedExtraPrimary ?? 0);
   const secondaryDrops = woodcutting && rates ? estimateWoodcuttingDrops(woodcutting, plan.actions, effectiveInterval, {
-    birdNestChancePercent: rates.birdNestChancePercent,
-    eagleNestChancePercent: rates.eagleNestChancePercent,
-    onCutChancePercent: rates.onCutChancePercent,
+    birdNestChancePercent: engine?.birdNestChancePercent ?? rates.birdNestChancePercent,
+    eagleNestChancePercent: engine?.eagleNestChancePercent ?? rates.eagleNestChancePercent,
+    onCutChancePercent: engine?.onCutChancePercent ?? rates.onCutChancePercent,
     outputDoublingPercent: doublingPercentage,
-    nestQuantityBonus: rates.nestQuantityBonus,
+    nestQuantityBonus: engine?.nestQuantityBonus ?? rates.nestQuantityBonus,
     overgrowthCuts: overgrowth?.boostedCuts,
   }) : [];
 
@@ -539,6 +566,7 @@ function App() {
     : activeView === 'items' ? sourceItem
       : activeView === 'combat' ? combatRoute
       : activeView === 'guild' ? (guildSkill?.split(':').at(-1) ?? null)
+      : activeView === 'skills' ? (setupSkill?.split(':').at(-1) ?? null)
         : activeView === 'calculator' ? selectedSkill : null;
   const currentHash = routeHash({ view: activeView, detail: routeDetail });
   const routeWritten = useRef(false);
@@ -556,6 +584,7 @@ function App() {
     if (view === 'items' && detail) setSourceItem(detail);
     if (view === 'combat') setCombatRoute(detail);
     if (view === 'guild' && detail) setGuildSkill(`MelvorBase:${detail}`);
+    if (view === 'skills' && detail) setSetupSkill(`MelvorBase:${detail}`);
     if (view === 'calculator' && detail) {
       const skill = findSkillId(detail);
       if (skill) { openSkill(skill); return; }
@@ -719,6 +748,11 @@ function App() {
             onOpenSettings={() => setActiveView('settings')} onOpenItem={(id) => { setSourceItem(id); setActiveView('items'); }} />
         </Suspense> : activeView === 'guild' ? <Suspense fallback={<p className="content-wrap" role="status">Loading the Mastery Guild…</p>}>
           <MasteryGuildView save={importedSave} gameData={gameData.active} skill={guildSkill} onSelectSkill={setGuildSkill}
+            onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
+        </Suspense> : activeView === 'skills' ? <Suspense fallback={<p className="content-wrap" role="status">Loading skill setup…</p>}>
+          <SkillSetupView save={importedSave} gameData={gameData.active} skill={setupSkill} onSelectSkill={setSetupSkill}
+            onOpenItem={(id) => { setSourceItem(id); setActiveView('items'); }}
+            onOpenGuild={(entity) => { setGuildSkill(entity); setActiveView('guild'); }}
             onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
         </Suspense> : activeView === 'items' ? <Suspense fallback={<p className="content-wrap" role="status">Loading item sources…</p>}>
           <ItemSourcesView save={importedSave} gameData={gameData.active} item={sourceItem} onSelectItem={setSourceItem}
@@ -911,7 +945,27 @@ function App() {
               />}
               <details className="modifier-details" open>
                 <summary><Sparkles size={15} /><span>Modifiers</span></summary>
-                {woodcutting && importedSave && <div className="modifier-disclaimer">
+                {engineBonuses && <div className="modifier-disclaimer">
+                  <label><input type="checkbox" checked={useImportedBonuses} onChange={(event) => setUseImportedBonuses(event.target.checked)} /> Apply imported bonuses</label>
+                  {useImportedBonuses && <>
+                    <p>From your save for {engineBonuses.recipe.name}: {[
+                      `+${engineBonuses.xpPercent}% XP`,
+                      engineBonuses.doublingPercent > 0 && `${engineBonuses.doublingPercent}% doubling`,
+                      engineBonuses.stepSkippingPercent > 0 && `${engineBonuses.stepSkippingPercent}% step skipping`,
+                      Math.abs(engineBonuses.intervalFactor - 1) > 0.0005 && `${Math.round((1 - engineBonuses.intervalFactor) * 1000) / 10}% faster`,
+                      engineBonuses.cookingProficiency > 0 && `+${engineBonuses.cookingProficiency} proficiency`,
+                      engineBonuses.thievingStealth !== 0 && `${engineBonuses.thievingStealth > 0 ? '+' : ''}${engineBonuses.thievingStealth} Stealth`,
+                      engineBonuses.thievingPerceptionPercent !== 0 && `${engineBonuses.thievingPerceptionPercent}% target Perception`,
+                      engineBonuses.knowledgePercent > 0 && `+${engineBonuses.knowledgePercent}% knowledge`,
+                      engineBonuses.journalLevel !== null && `journal level ${engineBonuses.journalLevel}`,
+                    ].filter(Boolean).join(' · ')}.</p>
+                    {engineBonuses.bonuses.length > 0 ? <ul className="engine-bonus-list">
+                      {engineBonuses.bonuses.map((bonus, index) => <li key={`${bonus.source.id}-${index}`}>{bonus.source.name} · {bonus.text}</li>)}
+                    </ul> : <p>No bonuses in this save reach this action.</p>}
+                    <p>Gear, guild ranks, star map nodes and upgrades all count. <a href={`#skills/${calculatorSkill}`}>Compare gear in Skill setup</a>.</p>
+                  </>}
+                </div>}
+                {woodcutting && importedSave && !engineBonuses && <div className="modifier-disclaimer">
                   <label><input type="checkbox" checked={useImportedBonuses} onChange={(event) => setUseImportedBonuses(event.target.checked)} /> Apply imported bonuses</label>
                   {(importedBonuses?.length || deedree?.nodeBonuses.length || deedree?.hasWeakSpotBonus || activeEffects.length || healthReduction || bushOutputBonus) ? <ul>
                     {importedBonuses?.map((bonus) => <li key={bonus.item}><a href={bonus.source} target="_blank" rel="noreferrer">{bonus.name}</a> +{bonus.percentage}% XP</li>)}
@@ -936,7 +990,7 @@ function App() {
                     {mastery.nestQuantityBonus > 0 && <p>Bird Nest and Eagle Nest drops each grant {mastery.nestQuantityBonus} extra nest.</p>}
                   </div> : <p>Mastery Guild rank unavailable. Refresh or reimport a supported save.</p>}
                 </div>}
-                {thieving && importedSave && <div className="modifier-disclaimer">
+                {thieving && importedSave && !engineBonuses && <div className="modifier-disclaimer">
                   <label><input type="checkbox" checked={useImportedBonuses} onChange={(event) => setUseImportedBonuses(event.target.checked)} /> Apply imported bonuses</label>
                   {useImportedBonuses && <>
                     {perceptionDistractions.length > 0 || stealthEquipment.length > 0 ? <ul>
@@ -946,7 +1000,7 @@ function App() {
                     {(importedSave.shopPurchases == null || importedSave.thievingToolbelt == null) && <p>Some bonus data is unavailable. Reread the original save with the current desktop app.</p>}
                   </>}
                 </div>}
-                {beastcrafting && importedSave && <div className="modifier-disclaimer">
+                {beastcrafting && importedSave && !engineBonuses && <div className="modifier-disclaimer">
                   <label><input type="checkbox" checked={useImportedBonuses} onChange={(event) => setUseImportedBonuses(event.target.checked)} /> Apply imported bonuses</label>
                   {beastcraftingStations && (beastcraftingStations.purchased.length > 0 ? <ul>
                     {beastcraftingStations.purchased.map(({ id, name, stepSkipping, doubling, preservation }) => <li key={id}>
