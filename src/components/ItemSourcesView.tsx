@@ -65,11 +65,11 @@ function ItemSourcesView({ save, gameData, item, onSelectItem, onImportSave, onO
           <span><strong>{sources.filter((source) => source.access.status === 'met').length} / {sources.length}</strong>sources open to you</span>
         </div>
         <section className="settings-section" aria-labelledby="item-sources-title">
-          <div className="settings-section-heading"><span className="section-kicker">HOW TO GET IT</span><h2 id="item-sources-title">Sources</h2></div>
+          <div className="settings-section-heading"><h2 id="item-sources-title">How to get it</h2></div>
           <SourceList sources={sources} limit={40} onOpenItem={onSelectItem} />
         </section>
         <section className="settings-section" aria-labelledby="item-uses-title">
-          <div className="settings-section-heading"><span className="section-kicker">WHAT IT IS FOR</span><h2 id="item-uses-title">Used in</h2></div>
+          <div className="settings-section-heading"><h2 id="item-uses-title">What uses it</h2></div>
           {uses.length === 0 ? <p className="unlock-empty">Nothing in the game data uses this item.</p> : <ul className="adv-inline-list">
             {uses.map((use) => <li key={`${use.type}:${use.id}`}>
               <span className="quest-unlock-type">{use.skill ?? typeLabel(use.type)}</span> {use.name} <small>×{use.quantity.toLocaleString()}</small>

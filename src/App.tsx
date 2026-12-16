@@ -1,4 +1,4 @@
-import { Activity, Award, BookMarked, BookOpen, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, Cog, Compass, Feather, FolderOpen, KeyRound, Leaf, ListChecks, PackageSearch, RefreshCw, Search, ShieldCheck, Sparkles, TreePine, UserRound } from 'lucide-react';
+import { Activity, BookOpen, ChartNoAxesCombined, ChevronDown, CircleHelp, Cog, FolderOpen, Leaf, RefreshCw, ShieldCheck, Sparkles, TreePine } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { version as plannerVersion } from '../package.json';
 import { calculateActionPlan, type CalculationResult, type SkillAction } from './calculator';
@@ -9,6 +9,7 @@ import FarmingCalculator from './components/FarmingCalculator';
 import RanchingCalculator from './components/RanchingCalculator';
 import { HuntingEquipment } from './components/HuntingEquipment';
 import GameDataSettings from './components/GameDataSettings';
+import GlobalSearch from './components/GlobalSearch';
 import LocalSaveSettings, { localSaveCheckSeconds } from './components/LocalSaveSettings';
 import SaveImportDialog from './components/SaveImportDialog';
 import { gameDataLabel, useGameData } from './gamedata/useGameData';
@@ -36,6 +37,7 @@ import { findSkillId, isCombatSkill, passiveSkills, skillGroups, skillProgress, 
 import { levelForXp, xpAtLevel, xpAtLevelTable, xpTableSource } from './data/xp-table';
 import type { DecodedSave, SaveDirectoryPreference } from './schemas/save';
 import { huntingJournalStore } from './storage/hunting-journal';
+import { navigationGroups, parseRoute, routeHash, viewLabel, type PlannerView, type Route } from './navigation';
 
 const ResourcePlannerView = lazy(() => import('./components/ResourcePlannerView'));
 const GameDatabaseView = lazy(() => import('./components/GameDatabaseView'));
@@ -48,23 +50,6 @@ const MasteryGuildView = lazy(() => import('./components/MasteryGuildView'));
 const ItemSourcesView = lazy(() => import('./components/ItemSourcesView'));
 const HuntingJournalView = lazy(() => import('./components/HuntingJournalView'));
 
-const navigation = [
-  { label: 'Dashboard', icon: Activity, view: 'dashboard' },
-  { label: 'Next steps', icon: Compass, view: 'advisor' },
-  { label: 'Quests', icon: BookMarked, view: 'quests' },
-  { label: 'Mastery Guild', icon: Award, view: 'guild' },
-  { label: 'Skill calculator', icon: ChartNoAxesCombined, view: 'calculator' },
-  { label: 'Action comparison', icon: ListChecks, view: 'comparison' },
-  { label: 'Resource planner', icon: Boxes, view: 'resources' },
-  { label: 'Progression plans', icon: BookOpen, view: 'progression' },
-  { label: 'Unlocks', icon: KeyRound, view: 'unlocks' },
-  { label: 'Item sources', icon: PackageSearch, view: 'items' },
-  { label: 'Hunting journal', icon: Feather, view: 'hunting' },
-  { label: 'Character profiles', icon: UserRound, view: 'profiles' },
-  { label: 'Game database', icon: Search, view: 'database' },
-  { label: 'Settings', icon: Cog, view: 'settings' },
-] as const;
-type PlannerView = NonNullable<(typeof navigation)[number]['view']>;
 
 const numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const chanceFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
@@ -216,17 +201,19 @@ function App() {
   const [autoRefreshSeconds, setAutoRefreshSeconds] = useState(readAutoRefreshSeconds);
   const [refreshIntervalDraft, setRefreshIntervalDraft] = useState<string | null>(null);
   const [refreshIntervalError, setRefreshIntervalError] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<PlannerView>('dashboard');
+  // The address says which view (and which quest, item or skill) to open, so links and Back work.
+  const [initialRoute] = useState(() => parseRoute(window.location.hash));
+  const [activeView, setActiveView] = useState<PlannerView>(initialRoute?.view ?? 'dashboard');
   const [progressionSkill, setProgressionSkill] = useState<ProgressionSkill>(progressionSkills[0]);
   const [resourceTargetId, setResourceTargetId] = useState<string>();
-  const [focusQuest, setFocusQuest] = useState<string | null>(null);
-  const [guildSkill, setGuildSkill] = useState<string | null>(null);
-  const [sourceItem, setSourceItem] = useState<string | null>(null);
+  const [focusQuest, setFocusQuest] = useState<string | null>(initialRoute?.view === 'quests' ? initialRoute.detail : null);
+  const [guildSkill, setGuildSkill] = useState<string | null>(initialRoute?.view === 'guild' && initialRoute.detail ? `MelvorBase:${initialRoute.detail}` : null);
+  const [sourceItem, setSourceItem] = useState<string | null>(initialRoute?.view === 'items' ? initialRoute.detail : null);
   const [journalRevision, setJournalRevision] = useState(0);
   const [passiveAction, setPassiveAction] = useState<{ skill: 'Farming' | 'Ranching'; id: string }>();
   const [colorScheme, setColorScheme] = useState(readColorScheme);
   const [colorSchemeError, setColorSchemeError] = useState(false);
-  const [selectedSkill, setSelectedSkill] = useState<SkillId>('Woodcutting');
+  const [selectedSkill, setSelectedSkill] = useState<SkillId>(() => (initialRoute?.view === 'calculator' && findSkillId(initialRoute.detail)) || 'Woodcutting');
   const [importedSave, setImportedSave] = useState<DecodedSave | null>(null);
   const [usingSavedProfile, setUsingSavedProfile] = useState(false);
   const characterSelection = useRef({ revision: 0, source: 'save' as 'save' | 'profile' });
@@ -546,6 +533,48 @@ function App() {
     return () => window.clearInterval(timerId);
   }, [autoRefreshEnabled, autoRefreshSeconds, usingSavedProfile, localSave.active, saveLocation?.directory, saveLocation?.fileName]);
 
+  const routeDetail = activeView === 'quests' ? focusQuest
+    : activeView === 'items' ? sourceItem
+      : activeView === 'guild' ? (guildSkill?.split(':').at(-1) ?? null)
+        : activeView === 'calculator' ? selectedSkill : null;
+  const currentHash = routeHash({ view: activeView, detail: routeDetail });
+  const routeWritten = useRef(false);
+  useEffect(() => {
+    // The page's first address replaces the one it opened with (#settings for a bare link); later ones add to the history.
+    if (window.location.hash !== currentHash) {
+      if (routeWritten.current) window.history.pushState(null, '', currentHash);
+      else window.history.replaceState(null, '', currentHash);
+    }
+    routeWritten.current = true;
+  }, [currentHash]);
+
+  function goTo({ view, detail }: Route) {
+    if (view === 'quests') setFocusQuest(detail);
+    if (view === 'items' && detail) setSourceItem(detail);
+    if (view === 'guild' && detail) setGuildSkill(`MelvorBase:${detail}`);
+    if (view === 'calculator' && detail) {
+      const skill = findSkillId(detail);
+      if (skill) { openSkill(skill); return; }
+    }
+    setActiveView(view);
+  }
+  const goToRef = useRef(goTo);
+  goToRef.current = goTo;
+  useEffect(() => {
+    const onAddressChange = () => {
+      const route = parseRoute(window.location.hash);
+      if (route) goToRef.current(route);
+    };
+    window.addEventListener('popstate', onAddressChange);
+    window.addEventListener('hashchange', onAddressChange);
+    return () => {
+      window.removeEventListener('popstate', onAddressChange);
+      window.removeEventListener('hashchange', onAddressChange);
+    };
+  }, []);
+  // A new view opens at its top, not at the scroll position of the last one.
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [activeView]);
+
   return (
     <CalculatorDataContext.Provider value={calculatorData}>
     <div className="app-shell">
@@ -557,32 +586,30 @@ function App() {
           <span className="brand-mark"><TreePine size={20} strokeWidth={2.2} /></span>
           <span className="brand-copy"><strong>WOOD & WIT</strong><small>MELVOR II PLANNER</small></span>
         </a>
-        <div className="sidebar-section-label">WORKSPACE</div>
         <nav className="main-nav" aria-label="Main navigation">
-          {navigation.map(({ label, icon: Icon, view }) => {
-            const disabled = view === null;
-            const selected = activeView === view;
-            return (
-            <a
-              key={label}
-              className={`nav-link${selected ? ' active' : ''}${disabled ? ' disabled' : ''}`}
-              href={disabled ? undefined : `#${view}`}
-              aria-current={selected ? 'page' : undefined}
-              aria-disabled={disabled || undefined}
-              aria-label={label}
-              title={disabled ? `${label} is not implemented yet` : undefined}
-              onClick={(event) => {
-                if (view === null) return;
-                event.preventDefault();
-                setActiveView(view);
-              }}
-            >
-              <Icon size={17} strokeWidth={1.8} />
-              <span>{label}</span>
-              {selected && <span className="nav-indicator" />}
-            </a>
-            );
-          })}
+          {navigationGroups.map((group) => <div className="nav-group" key={group.label} role="group" aria-label={group.label}>
+            <span className="nav-group-label" aria-hidden="true">{group.label}</span>
+            {group.items.map(({ label, icon: Icon, view }) => {
+              const selected = activeView === view;
+              return <a
+                key={view}
+                className={`nav-link${selected ? ' active' : ''}`}
+                href={`#${view}`}
+                aria-current={selected ? 'page' : undefined}
+                aria-label={label}
+                title={label}
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (view === 'quests') setFocusQuest(null);
+                  setActiveView(view);
+                }}
+              >
+                <Icon size={16} strokeWidth={1.8} />
+                <span>{label}</span>
+                {selected && <span className="nav-indicator" />}
+              </a>;
+            })}
+          </div>)}
         </nav>
         <div className="sidebar-bottom">
           <div className="local-badge"><ShieldCheck size={15} /><span>LOCAL ONLY</span></div>
@@ -593,7 +620,8 @@ function App() {
 
       <main className="main-area" id={activeView}>
         <header className="topbar">
-          <div className="breadcrumbs"><span>PLANNER</span><span className="crumb-slash">/</span><strong>{navigation.find(({ view }) => view === activeView)?.label.toUpperCase()}</strong></div>
+          <h2 className="visually-hidden">{viewLabel(activeView)}</h2>
+          <GlobalSearch gameData={gameData.active} onNavigate={goTo} />
           <div className="topbar-actions">
             <span className="data-status" title={gameData.active ? `Game data imported ${new Date(gameData.active.importedAt).toLocaleString()}` : 'Bundled planner data'}><span className="status-dot" /> {gameData.active ? gameDataLabel(gameData.active).toUpperCase() : `DATASET BUILD ${bundledDatasetBuild}`}</span>
             {importedSave && <span className="save-location-label" title={importedSave.name}>{importedSave.name}</span>}
@@ -609,9 +637,12 @@ function App() {
 
         {activeView === 'dashboard' ? <SkillDashboard
           save={importedSave}
+          gameData={gameData.active}
+          journalRevision={journalRevision}
           onImport={() => setSaveImportOpen(true)}
           onSelect={openSkill}
           onOpenPlanner={(skill) => { setProgressionSkill(skill); setActiveView('progression'); }}
+          onNavigate={goTo}
           refreshError={refreshError ?? (localSave.active ? localSave.error : null)}
         /> : activeView === 'profiles' ? <CharacterProfilesView
           activeSave={importedSave}

@@ -86,7 +86,7 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
         {guild.uncertain > 0 && <p className="unlock-warning">{guild.uncertain} points are in tasks the save cannot settle, so the rank could be higher.</p>}
 
         <section className="settings-section" aria-labelledby="guild-ranks">
-          <div className="settings-section-heading"><span className="section-kicker">RANKS</span><h2 id="guild-ranks">Ranks and what they give</h2></div>
+          <div className="settings-section-heading"><h2 id="guild-ranks">Ranks and what they give</h2></div>
           <ol className="guild-ranks">
             {guild.ranks.map((rank, index) => <li key={rank.id} className={index <= guild.rankIndex ? 'reached' : ''}>
               <div className="adv-row-heading"><strong>{rank.name}</strong><span>{rank.threshold} pts ({Math.round(rank.share * 100)}%)</span></div>
@@ -97,7 +97,7 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
         </section>
 
         <section className="settings-section guild-tasks-section" aria-labelledby="guild-tasks">
-          <div className="settings-section-heading"><span className="section-kicker">TASKS</span><h2 id="guild-tasks">Tasks</h2></div>
+          <div className="settings-section-heading"><h2 id="guild-tasks">Tasks</h2></div>
           <div className="target-mode adv-filter" role="group" aria-label="Show tasks">
             {(['open', 'all', 'done'] as TaskFilter[]).map((value) => <button key={value} type="button" className={filter === value ? 'selected' : ''}
               aria-pressed={filter === value} onClick={() => setFilter(value)}>{value === 'open' ? 'Not done' : value === 'all' ? 'All' : 'Done'}</button>)}

@@ -6,7 +6,7 @@
 // tasks without a goal are checked through their condition instead (a level,
 // a statistic, a pet…).
 
-import type { GameObject } from './game-data.ts';
+import type { GameDataPackage, GameObject } from './game-data.ts';
 import { describeGoal, type GameGoal } from './goals.ts';
 import { checkRequirement, shortId, type CheckStatus, type ProgressContext, type RequirementCheck } from './requirements.ts';
 
@@ -142,8 +142,12 @@ export function guildProgress(entity: string, context: ProgressContext): GuildPr
 }
 
 /** Skills that have a Mastery Guild, in the game's order. */
-export function guildSkills(context: ProgressContext): string[] {
-  return Object.entries(context.data.EntityConfig ?? {})
+export function guildEntities(data: GameDataPackage): string[] {
+  return Object.entries(data.EntityConfig ?? {})
     .filter(([, config]) => ids((config as Record<string, unknown>)?.MasteryGuildTasks).length > 0)
     .map(([entity]) => entity);
+}
+
+export function guildSkills(context: ProgressContext): string[] {
+  return guildEntities(context.data);
 }

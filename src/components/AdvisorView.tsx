@@ -39,7 +39,7 @@ function AdvisorView({ save, gameData, onImportSave, onOpenSettings, onOpenQuest
     <SetupPanel needsGameData={!gameData} needsSave={!save} onOpenSettings={onOpenSettings} onImportSave={onImportSave}>
       {advice && context && <div className="advisor-grid">
         <section className="settings-section adv-card adv-wide" aria-labelledby="adv-quest">
-          <div className="settings-section-heading"><span className="section-kicker">QUEST</span><h2 id="adv-quest">Your current quest</h2></div>
+          <div className="settings-section-heading"><h2 id="adv-quest">Your current quest</h2></div>
           {advice.focus.length === 0 && <p className="unlock-empty">
             {advice.nextQuests.length ? 'No quest in progress. You can start one below.' : save?.quests ? 'No quest in progress, and none is ready to start.' : 'Quest progress could not be read from this save.'}
           </p>}
@@ -71,7 +71,7 @@ function AdvisorView({ save, gameData, onImportSave, onOpenSettings, onOpenQuest
             </ul>
           </div>)}
           {advice.nextQuests.length > 0 && <div className="adv-next-quests">
-            <span className="section-kicker">READY TO START</span>
+            <h3 className="adv-subheading">Ready to start</h3>
             <ul className="adv-inline-list">
               {advice.nextQuests.map((quest) => <li key={quest.id}>
                 <button type="button" className="inline-button" onClick={() => onOpenQuest(quest.id)}>{quest.name}</button>
@@ -82,7 +82,7 @@ function AdvisorView({ save, gameData, onImportSave, onOpenSettings, onOpenQuest
         </section>
 
         <section className="settings-section adv-card" aria-labelledby="adv-unlocks">
-          <div className="settings-section-heading"><span className="section-kicker">CLOSE</span><h2 id="adv-unlocks">Nearly unlocked</h2></div>
+          <div className="settings-section-heading"><h2 id="adv-unlocks">Nearly unlocked</h2></div>
           {advice.nearUnlocks.length === 0 && <p className="unlock-empty">Nothing is one small step away right now.</p>}
           <ul className="adv-list">
             {advice.nearUnlocks.slice(0, limits.unlocks).map(({ entry, blockers }) => <li key={`${entry.type}:${entry.id}`}>
@@ -99,7 +99,7 @@ function AdvisorView({ save, gameData, onImportSave, onOpenSettings, onOpenQuest
         </section>
 
         <section className="settings-section adv-card" aria-labelledby="adv-guilds">
-          <div className="settings-section-heading"><span className="section-kicker">MASTERY GUILD</span><h2 id="adv-guilds">Next guild ranks</h2></div>
+          <div className="settings-section-heading"><h2 id="adv-guilds">Next guild ranks</h2></div>
           {advice.guilds.length === 0 && <p className="unlock-empty">Mastery Guild progress could not be read from this save.</p>}
           <ul className="adv-list">
             {advice.guilds.slice(0, limits.guilds).map(({ guild, next, pointsToGo, nearest, bonuses, unlocks }) => <li key={guild.entity}>
@@ -120,7 +120,7 @@ function AdvisorView({ save, gameData, onImportSave, onOpenSettings, onOpenQuest
         </section>
 
         <section className="settings-section adv-card" aria-labelledby="adv-shop">
-          <div className="settings-section-heading"><span className="section-kicker">SHOP</span><h2 id="adv-shop">Upgrades you can buy</h2></div>
+          <div className="settings-section-heading"><h2 id="adv-shop">Upgrades you can buy</h2></div>
           {advice.shop.length === 0 && <p className="unlock-empty">No upgrade is available to buy right now.</p>}
           <ul className="adv-list">
             {advice.shop.slice(0, limits.shop).map((purchase) => <li key={purchase.id} className={purchase.affordable ? '' : 'adv-dim'}>
@@ -137,7 +137,7 @@ function AdvisorView({ save, gameData, onImportSave, onOpenSettings, onOpenQuest
         </section>
 
         <section className="settings-section adv-card" aria-labelledby="adv-items">
-          <div className="settings-section-heading"><span className="section-kicker">COLLECTION</span><h2 id="adv-items">New items within reach</h2></div>
+          <div className="settings-section-heading"><h2 id="adv-items">New items within reach</h2></div>
           {advice.itemsNeverFound === null ? <p className="unlock-empty">This save has no item statistics, so items never found cannot be told apart.</p>
             : <p className="adv-note">{advice.itemsNeverFound.toLocaleString()} items never found; {advice.newItems.length.toLocaleString()} of them you can get now.</p>}
           <ul className="adv-list adv-compact">
@@ -150,7 +150,7 @@ function AdvisorView({ save, gameData, onImportSave, onOpenSettings, onOpenQuest
         </section>
 
         {advice.quests.some((quest) => quest.status === 'locked') && <section className="settings-section adv-card" aria-labelledby="adv-locked">
-          <div className="settings-section-heading"><span className="section-kicker">LATER</span><h2 id="adv-locked">Quests still locked</h2></div>
+          <div className="settings-section-heading"><h2 id="adv-locked">Quests still locked</h2></div>
           <ul className="adv-list adv-compact">
             {advice.quests.filter((quest) => quest.status === 'locked').slice(0, 5).map((quest) => <li key={quest.id}>
               <button type="button" className="inline-button" onClick={() => onOpenQuest(quest.id)}><strong>{quest.name}</strong></button>
