@@ -77,7 +77,7 @@ function HuntingJournalView({ save, gameData, revision, onImportSave, onOpenSett
       </div>
 
       <section className="settings-section hunting-journal" aria-labelledby="journal-title">
-        <div className="settings-section-heading"><span className="section-kicker">JOURNAL</span><h2 id="journal-title">Finds since the journal began</h2></div>
+        <div className="settings-section-heading"><h2 id="journal-title">Finds since the journal began</h2></div>
         {!journal ? <p className="unlock-empty">The journal starts with the next save the planner loads. Keep “Follow my latest save” on while you hunt, and each rare species, collectable and first find is logged with its time.</p> : <>
           <p className="adv-note">
             Started {timeFormat.format(new Date(journal.startedAt))}; last change {timeFormat.format(new Date(journal.lastAt))}.
@@ -114,7 +114,7 @@ function HuntingJournalView({ save, gameData, revision, onImportSave, onOpenSett
       </section>
 
       <section className="settings-section hunting-lifetime" aria-labelledby="lifetime-title">
-        <div className="settings-section-heading"><span className="section-kicker">LIFETIME</span><h2 id="lifetime-title">Every animal</h2></div>
+        <div className="settings-section-heading"><h2 id="lifetime-title">Every animal, lifetime totals</h2></div>
         <p className="adv-note">Base odds come from the game data, before journal and other bonuses, so real odds are usually better.</p>
         <label className="adv-toggle"><input type="checkbox" checked={showAll} onChange={(event) => setShowAll(event.target.checked)} /> Show animals not discovered yet</label>
         <ul className="hunting-animals">

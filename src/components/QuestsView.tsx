@@ -81,21 +81,21 @@ function QuestCard({ quest, context, open, onToggle, onOpenItem }: {
     {open && <div className="quest-body">
       {quest.description && <p className="quest-description">{quest.description}</p>}
       {(quest.status === 'available' || quest.status === 'locked' || quest.status === 'unknown') && quest.requirements.groups.length > 0 && <div className="quest-section">
-        <span className="section-kicker">TO START</span>
+        <h3 className="quest-section-title">To start</h3>
         <RequirementList groups={quest.requirements.groups} />
       </div>}
       {quest.status !== 'complete' && quest.recommended.groups.length > 0 && <div className="quest-section">
-        <span className="section-kicker">RECOMMENDED</span>
+        <h3 className="quest-section-title">Recommended</h3>
         <RequirementList groups={quest.recommended.groups} />
       </div>}
       <div className="quest-section">
-        <span className="section-kicker">STEPS</span>
+        <h3 className="quest-section-title">Steps</h3>
         <ol className="quest-steps">
           {quest.steps.map((step) => <QuestStepView key={step.id} step={step} context={context} onOpenItem={onOpenItem} />)}
         </ol>
       </div>
       <div className="quest-section">
-        <span className="section-kicker">REWARDS</span>
+        <h3 className="quest-section-title">Rewards</h3>
         <ul className="quest-rewards">
           {quest.rewards.currencies.map((reward) => <li key={reward.id}>{reward.quantity.toLocaleString()} {reward.name}</li>)}
           {quest.rewards.items.map((reward) => <li key={reward.id}>
@@ -105,7 +105,7 @@ function QuestCard({ quest, context, open, onToggle, onOpenItem }: {
         </ul>
       </div>
       {quest.unlocks.length > 0 && <div className="quest-section">
-        <span className="section-kicker">UNLOCKS</span>
+        <h3 className="quest-section-title">Unlocks</h3>
         <ul className="quest-unlocks">
           {quest.unlocks.map((unlock) => <li key={`${unlock.type}:${unlock.id}:${unlock.when}`}>
             <span className="quest-unlock-type">{typeLabel(unlock.type)}</span> {unlock.name}
