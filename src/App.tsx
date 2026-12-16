@@ -21,7 +21,7 @@ import { useLocalSave } from './save/useLocalSave';
 import { describeFolderError, hasFolderPermission, loadSaveFromFolder, rememberedSaveFolder, supportsFolderAccess } from './save/save-folder';
 import SkillDashboard, { skillIcons } from './components/SkillDashboard';
 import { TrainingDamageSummary, TrainingFoodFields, type TrainingFoodSettings } from './components/TrainingFood';
-import { calculateAgilityPlan } from './data/agility';
+import { calculateAgilityPlan, type AgilityModifiers } from './data/agility';
 import { astrologyObservationSeconds, availableAstrologyNodes, calculateAstrologyPlan, nextAstrologyThreshold, resolveAstrologyProgress, resolveAstrologyTelescopes } from './data/astrology';
 import { expectedArtisanSteps } from './data/artisan';
 import { resolveBeastcraftingStations } from './data/beastcrafting';
@@ -270,13 +270,13 @@ function App() {
   const currentKnowledge = knowledgeOverride ?? constellationProgress?.knowledge ?? 0;
   const nextKnowledgeThreshold = astrology ? nextAstrologyThreshold(currentKnowledge) : undefined;
   const targetKnowledge = astrologySettings?.targetByConstellation?.[action.id] ?? nextKnowledgeThreshold ?? currentKnowledge;
-  const knowledgeBonus = (astrologySettings?.knowledgeBonus ?? 0) + (telescopeBonuses?.knowledge ?? 0)
+  const knowledgeBonus = (astrologySettings?.knowledgeBonus ?? 0) + (telescopeBonuses?.knowledge ?? 0) + (engine?.knowledgePercent ?? 0)
     + (useImportedBonuses ? minorNodes * 2 : 0);
   const knowledgeTarget = astrology && setup.targetMode === 'knowledge' ? targetKnowledge : undefined;
   const hunting = 'hunt' in action ? action : null;
   const huntingSettings = setup.hunting ?? {};
   const useHuntingBait = huntingSettings.useBait ?? false;
-  const journalLevel = huntingSettings.journalLevels?.[action.id] ?? 1;
+  const journalLevel = huntingSettings.journalLevels?.[action.id] ?? (useImportedBonuses ? engineBonuses?.journalLevel : null) ?? 1;
   const thievingSettings = setup.thieving ?? {};
   const { bonusStealth = 0, damageAvoidance = 0 } = thievingSettings;
   const perceptionDistractions = thieving && legacyBonuses
@@ -350,10 +350,22 @@ function App() {
     };
     if (cooking) return calculateCookingPlan({ ...input, action: cooking }, cookingProficiencyBonus);
     if (thieving) return calculateThievingPlan({ ...input, action: thieving }, totalBonusStealth, damageAvoidance / 100, perceptionBonusPercentage);
-    if (agility) return calculateAgilityPlan({ ...input, action: agility }, startingAgilityXp(agilitySettings ?? {}, importedTechniqueXp), {
-      ...agilitySettings?.modifiers, damageAvoidance: (agilitySettings?.damageAvoidance ?? 0) / 100,
-    });
-    if (hunting) return calculateHuntingPlan({ ...input, action: hunting }, huntingTrap, useHuntingBait, journalLevel);
+    if (agility) {
+      // Modifiers typed in add to the ones read from the save.
+      const typed: AgilityModifiers = { ...agilitySettings?.modifiers, damageAvoidance: (agilitySettings?.damageAvoidance ?? 0) / 100 };
+      const read: AgilityModifiers = engine?.agility ?? {};
+      const modifiers = Object.fromEntries([...new Set([...Object.keys(typed), ...Object.keys(read)])].map((key) => {
+        const total = (typed[key as keyof AgilityModifiers] ?? 0) + (read[key as keyof AgilityModifiers] ?? 0);
+        // Difficulty reduction is in points; the rest are chances or shares.
+        return [key, key === 'difficultyReduction' ? total : Math.min(key === 'intervalReduction' ? 0.95 : 1, total)];
+      })) as AgilityModifiers;
+      return calculateAgilityPlan({ ...input, action: agility }, startingAgilityXp(agilitySettings ?? {}, importedTechniqueXp), modifiers);
+    }
+    if (hunting) {
+      // The Hunting plan times each catch itself; the save's speed bonuses scale it.
+      const huntingPlan = calculateHuntingPlan({ ...input, action: hunting }, huntingTrap, useHuntingBait, journalLevel);
+      return { ...huntingPlan, trainingSeconds: huntingPlan.trainingSeconds * intervalFactor, secondsPerCatch: huntingPlan.secondsPerCatch * intervalFactor };
+    }
     if (astrology) return calculateAstrologyPlan({ ...input, action: astrology }, currentKnowledge, knowledgeBonus, knowledgeTarget);
     const actionPlan = calculateActionPlan({
       ...input,
@@ -368,7 +380,7 @@ function App() {
       },
     });
     return herblore ? { ...actionPlan, trainingSeconds: brewingSeconds(herblore.brewTiming, actionPlan.actions) * intervalFactor } : actionPlan;
-  }, [action, agility, agilitySettings, importedTechniqueXp, astrology, currentKnowledge, knowledgeBonus, knowledgeTarget, cooking, herblore, thieving, hunting, huntingTrap, useHuntingBait, journalLevel, totalBonusStealth, damageAvoidance, perceptionBonusPercentage, cookingProficiencyBonus, currentXp, flatBonus, totalPercentageBonus, doublingPercentage, effectiveInterval, intervalFactor, planningInventory, primaryQuantityBonus, extraProducts, targetXp]);
+  }, [action, agility, agilitySettings, importedTechniqueXp, astrology, currentKnowledge, knowledgeBonus, knowledgeTarget, cooking, herblore, thieving, hunting, huntingTrap, useHuntingBait, journalLevel, totalBonusStealth, damageAvoidance, perceptionBonusPercentage, cookingProficiencyBonus, currentXp, flatBonus, totalPercentageBonus, doublingPercentage, effectiveInterval, intervalFactor, engine, planningInventory, primaryQuantityBonus, extraProducts, targetXp]);
   const cookingPlan = 'budgetedAttempts' in plan ? plan : null;
   const thievingPlan = 'startingStealth' in plan ? plan : null;
   const agilityPlan = 'expectedStarts' in plan ? plan : null;
@@ -391,11 +403,11 @@ function App() {
   const prayerPointsOwned = importedSave ? BigInt(importedSave.wallet.PrayerPoints ?? '0') : null;
   const primaryOutput = (primaryResult?.produced ?? 0) + (overgrowth?.expectedExtraPrimary ?? 0);
   const secondaryDrops = woodcutting && rates ? estimateWoodcuttingDrops(woodcutting, plan.actions, effectiveInterval, {
-    birdNestChancePercent: rates.birdNestChancePercent,
-    eagleNestChancePercent: rates.eagleNestChancePercent,
-    onCutChancePercent: rates.onCutChancePercent,
+    birdNestChancePercent: engine?.birdNestChancePercent ?? rates.birdNestChancePercent,
+    eagleNestChancePercent: engine?.eagleNestChancePercent ?? rates.eagleNestChancePercent,
+    onCutChancePercent: engine?.onCutChancePercent ?? rates.onCutChancePercent,
     outputDoublingPercent: doublingPercentage,
-    nestQuantityBonus: rates.nestQuantityBonus,
+    nestQuantityBonus: engine?.nestQuantityBonus ?? rates.nestQuantityBonus,
     overgrowthCuts: overgrowth?.boostedCuts,
   }) : [];
 
@@ -944,6 +956,8 @@ function App() {
                       engineBonuses.cookingProficiency > 0 && `+${engineBonuses.cookingProficiency} proficiency`,
                       engineBonuses.thievingStealth !== 0 && `${engineBonuses.thievingStealth > 0 ? '+' : ''}${engineBonuses.thievingStealth} Stealth`,
                       engineBonuses.thievingPerceptionPercent !== 0 && `${engineBonuses.thievingPerceptionPercent}% target Perception`,
+                      engineBonuses.knowledgePercent > 0 && `+${engineBonuses.knowledgePercent}% knowledge`,
+                      engineBonuses.journalLevel !== null && `journal level ${engineBonuses.journalLevel}`,
                     ].filter(Boolean).join(' · ')}.</p>
                     {engineBonuses.bonuses.length > 0 ? <ul className="engine-bonus-list">
                       {engineBonuses.bonuses.map((bonus, index) => <li key={`${bonus.source.id}-${index}`}>{bonus.source.name} · {bonus.text}</li>)}

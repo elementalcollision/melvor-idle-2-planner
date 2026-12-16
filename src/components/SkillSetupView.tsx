@@ -3,7 +3,7 @@
 
 import { ChevronDown, Wrench } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { collectBonuses, reachesAction, SOURCE_LABELS, SOURCE_ORDER, type ActiveBonus } from '../gamedata/bonuses';
+import { collectBonuses, affectsAction, SOURCE_LABELS, SOURCE_ORDER, type ActiveBonus } from '../gamedata/bonuses';
 import { itemIndex, type RankedSource } from '../gamedata/item-sources';
 import { ProgressContext, shortId, type RequirementResult } from '../gamedata/requirements';
 import { recipeScope } from '../gamedata/skill-rates';
@@ -78,13 +78,13 @@ function SlotGrid({ slots, best, selected, onSelect }: {
   </div>;
 }
 
-function OptionRow({ option, onOpenItem }: { option: GearOption; onOpenItem: (item: string) => void }) {
+function OptionRow({ option, output, onOpenItem }: { option: GearOption; output: string; onOpenItem: (item: string) => void }) {
   const counted = option.bonuses.filter((bonus) => !option.uncounted.includes(bonus));
   return <li className={`ss-option${option.equipped ? ' equipped' : ''}`}>
     <div className="ss-option-head">
       <button type="button" className="inline-button" onClick={() => onOpenItem(option.item)}>{option.name}</button>
       <span className={`ss-gain ${gainClass(option.xpGain)}`} title="XP per hour on the recipe above">{formatGain(option.xpGain)} XP</span>
-      <span className={`ss-gain ${gainClass(option.outputGain)}`} title="Items per hour on the recipe above">{formatGain(option.outputGain)} items</span>
+      <span className={`ss-gain ${gainClass(option.outputGain)}`} title={`${output} per hour on the recipe above`}>{formatGain(option.outputGain)} {output}</span>
     </div>
     <p className="ss-option-meta">
       <span className={option.equipped || option.owned > 0 ? 'have' : ''}>{availability(option)}</span>
@@ -99,19 +99,21 @@ function OptionRow({ option, onOpenItem }: { option: GearOption; onOpenItem: (it
 
 function BonusSources({ setup }: { setup: SkillSetup }) {
   const scope = setup.reference ? recipeScope(setup.reference.recipe) : null;
-  const counted = (bonus: ActiveBonus) => (scope ? reachesAction(bonus, scope) : false);
+  const counted = (bonus: ActiveBonus) => (scope ? affectsAction(bonus, scope) : false);
+  // Each animal's journal only helps with that animal: list the one being measured.
+  const otherJournals = new Set(setup.bonuses.filter((bonus) => bonus.source.kind === 'journal' && !counted(bonus)).map((bonus) => bonus.source.id));
   const groups = SOURCE_ORDER.map((kind) => {
     // One line per item, rank, star or upgrade, with all of its bonuses.
     const bySource = new Map<string, { name: string; bonuses: ActiveBonus[] }>();
     for (const bonus of setup.bonuses) {
-      if (bonus.source.kind !== kind) continue;
+      if (bonus.source.kind !== kind || (kind === 'journal' && otherJournals.has(bonus.source.id))) continue;
       const key = `${bonus.source.id}:${bonus.source.slot ?? ''}`;
       const entry = bySource.get(key) ?? { name: bonus.source.name, bonuses: [] };
       entry.bonuses.push(bonus);
       bySource.set(key, entry);
     }
     return { kind, sources: [...bySource.entries()] };
-  }).filter((group) => group.sources.length > 0);
+  }).filter((group) => group.sources.length > 0 || (group.kind === 'journal' && otherJournals.size > 0));
   if (groups.length === 0) return <p className="adv-note">No bonuses for this skill yet.</p>;
   return <div className="ss-sources">
     {groups.map(({ kind, sources }) => <div key={kind}>
@@ -124,6 +126,7 @@ function BonusSources({ setup }: { setup: SkillSetup }) {
           </span>)}</span>
         </li>)}
       </ul>
+      {kind === 'journal' && otherJournals.size > 0 && <p className="adv-note">{otherJournals.size} other animals' journals add bonuses when hunting those animals.</p>}
     </div>)}
   </div>;
 }
@@ -154,14 +157,14 @@ function GuildPanel({ setup, onOpenGuild }: { setup: SkillSetup; onOpenGuild: (e
       </p>}
       <ol className="ss-tasks">
         {shown.map((task) => <li key={task.id}>
-          <span className="ss-task-label">{task.label}{task.blocked && <small> — {task.blocked}</small>}</span>
+          <span className="ss-task-label">{task.label}{task.blocked ? <small> — {task.blocked}</small> : task.note && <small className="note"> — {task.note}</small>}</span>
           <ProgressBar value={task.progress} max={task.max} label={task.label} />
           <span className="quest-goal-count">{whole.format(task.progress)} / {whole.format(task.max)}</span>
           <span className="ss-task-time">{task.seconds === null ? '—' : formatHours(task.seconds * 1000)}</span>
           <span className="guild-task-points">{task.points} pt{task.points === 1 ? '' : 's'}</span>
         </li>)}
       </ol>
-      <p className="adv-note">Times are for doing the task's quickest recipe with your current bonuses, and assume you have the materials.</p>
+      <p className="adv-note">Times are for the task's quickest recipe with your current bonuses, and assume you have the materials. Tasks without a time (combat, one-off events, levels in Farming and Ranching) are not modelled.</p>
     </>}
   </section>;
 }
@@ -199,6 +202,8 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
   const slotList = slot ? options.get(slot.id) ?? [] : [];
   const reference = setup?.reference ?? null;
   const pickable = setup?.recipes.filter((entry) => entry.xpPerHour !== null) ?? [];
+  const per = reference?.rate?.per ? ` per ${reference.rate.per}` : '';
+  const output = reference?.rate?.output ?? 'items';
 
   return <div className="content-wrap ss-view">
     <section className="page-heading">
@@ -223,7 +228,7 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
         {!save?.toolbelts && <p className="unlock-warning">This save's toolbelts could not be read, so gear bonuses are missing. Reload it after updating the planner.</p>}
         <div className="unlock-summary">
           <span><strong>{setup.level}</strong>{setup.skill} level</span>
-          <span><strong>{reference?.xpPerHour ? whole.format(reference.xpPerHour) : '—'}</strong>XP per hour{reference ? ` · ${reference.recipe.name}` : ''}</span>
+          <span><strong>{reference?.xpPerHour ? whole.format(reference.xpPerHour) : '—'}</strong>XP per hour{per}{reference ? ` · ${reference.recipe.name}` : ''}</span>
           <span><strong>{setup.bonuses.length}</strong>bonuses from your save</span>
           <span className={setup.guild?.next ? 'attention' : ''}><strong>{setup.guild?.next ? setup.guild.pointsNeeded : '—'}</strong>
             {setup.guild?.next ? `guild points to ${setup.guild.next.name}` : 'guild points to go'}</span>
@@ -234,7 +239,7 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
           <span className="select-wrap">
             <select value={reference?.recipe.id ?? ''} onChange={(event) => setReferences((current) => ({ ...current, [setup.entity]: event.target.value }))}>
               {pickable.map((entry) => <option key={entry.recipe.id} value={entry.recipe.id} disabled={entry.access.status === 'unmet'}>
-                Lv {entry.recipe.level} · {entry.recipe.name} · {whole.format(entry.xpPerHour ?? 0)} XP/h{entry.access.status === 'unmet' ? ' (locked)' : ''}
+                Lv {entry.recipe.level} · {entry.recipe.name} · {whole.format(entry.xpPerHour ?? 0)} XP/h{entry.rate?.per ? ` per ${entry.rate.per}` : ''}{entry.access.status === 'unmet' ? ' (locked)' : ''}
               </option>)}
             </select>
             <ChevronDown size={16} aria-hidden="true" />
@@ -251,7 +256,7 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
               <h3>{slot.name}{slot.locked ? ' (locked)' : ''} <small>{slotList.length} item{slotList.length === 1 ? '' : 's'} fit</small></h3>
               {slot.locked && <p className="adv-note">Opens with {unmetLabels(slot.locked)}. Gains show what an item would add once it is open.</p>}
               {slotList.length === 0 ? <p className="adv-note">No items fit this slot in the current game data.</p>
-                : <ul>{slotList.map((option) => <OptionRow key={option.item} option={option} onOpenItem={onOpenItem} />)}</ul>}
+                : <ul>{slotList.map((option) => <OptionRow key={option.item} option={option} output={output} onOpenItem={onOpenItem} />)}</ul>}
             </div>}
           </section>
 
@@ -262,7 +267,7 @@ function SkillSetupView({ save, gameData, skill, onSelectSkill, onOpenItem, onOp
               {upgrades.length === 0 ? <p className="adv-note">{reference ? 'Nothing that fits would speed this recipe up.' : 'No ranking for this skill yet.'}</p>
                 : <ol className="ss-upgrades">{upgrades.map(({ slot: target, option }) => <li key={target.id}>
                   <button type="button" className="inline-button" onClick={() => setSelectedSlot(target.id)}>{option.name}</button>
-                  <span className="ss-gain good">{formatGain(bestGain(option))} {(option.xpGain ?? 0) >= (option.outputGain ?? 0) ? 'XP' : 'items'}</span>
+                  <span className="ss-gain good">{formatGain(bestGain(option))} {(option.xpGain ?? 0) >= (option.outputGain ?? 0) ? 'XP' : output}</span>
                   <small>{target.name}{target.locked ? ' (locked)' : ''} · {availability(option)}</small>
                 </li>)}</ol>}
             </section>

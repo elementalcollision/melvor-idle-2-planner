@@ -1128,6 +1128,7 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .ss-tasks li:last-child { border-bottom: 0; }
 .ss-task-label { grid-area: label; font-size: 11px; }
 .ss-task-label small { color: var(--warn); }
+.ss-task-label small.note { color: var(--muted); }
 .ss-tasks .adv-progress { grid-area: bar; }
 .ss-tasks .quest-goal-count { grid-area: count; }
 .ss-task-time { grid-area: time; color: var(--teal); font: 10px var(--mono); text-align: right; white-space: nowrap; }

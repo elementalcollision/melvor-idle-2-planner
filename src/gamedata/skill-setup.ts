@@ -2,14 +2,16 @@
 // most, and the quickest way to the next Mastery Guild rank.
 
 import {
-  actionTotals, bonusesFor, collectBonuses, itemBonuses, reachesAction, toolbeltItem, type ActionTotals, type ActiveBonus,
+  actionTotals, affectsAction, bonusesFor, collectBonuses, itemBonuses, reachesAction, toolbeltItem, type ActionTotals, type ActiveBonus,
 } from './bonuses.ts';
+import type { AgilityModifiers } from '../data/agility.ts';
+import { xpAtLevel, xpAtLevelTable } from '../data/xp-table.ts';
 import type { GameObject } from './game-data.ts';
 import type { GuildProgress, GuildRank } from './mastery-guild.ts';
 import { describeBonuses } from './modifiers.ts';
 import { rankedSources, type ItemIndex, type RankedSource } from './item-sources.ts';
 import { evaluateRequirements, shortId, type ProgressContext, type RequirementResult } from './requirements.ts';
-import { actionRate, perHour, recipeAccess, recipeScope, skillRecipes, type ActionRate, type SkillRecipe } from './skill-rates.ts';
+import { actionRate, firstTrapChance, isRateStat, perHour, recipeAccess, recipeScope, skillRecipes, type ActionRate, type SkillRecipe } from './skill-rates.ts';
 
 export interface RecipeRate {
   recipe: SkillRecipe;
@@ -57,6 +59,8 @@ export interface TaskEstimate {
   seconds: number | null;
   /** The recipe the task counts, when its level or another requirement is not met yet. */
   blocked: string | null;
+  /** How the estimate was made, when that is not plain: the recipe used, one farm plot… */
+  note: string | null;
 }
 
 export interface GuildPlan {
@@ -176,7 +180,7 @@ export function slotOptions(context: ProgressContext, setup: SkillSetup, slot: S
       bonuses,
       xpGain: xpGain === null ? null : round(xpGain),
       outputGain: outputGain === null ? null : round(outputGain),
-      uncounted: scope ? bonuses.filter((bonus) => !reachesAction(bonus, scope) || !COUNTED_STATS.test(bonus.stat)) : bonuses,
+      uncounted: scope ? bonuses.filter((bonus) => !affectsAction(bonus, scope) || !isRateStat(bonus.stat)) : bonuses,
       source: rankedSources(index, object.Id, context)[0] ?? null,
     });
   }
@@ -187,59 +191,141 @@ export function slotOptions(context: ProgressContext, setup: SkillSetup, slot: S
 }
 
 /** Stats the rate model counts; anything else is listed beside the gain. */
-const COUNTED_STATS = /^(Experience\.PercentXPGained|Global\.|\w+Action\.(PercentInterval|FlatInterval|DoublingChance|PreservationChance|FlatProductQuantity|PercentProductQuantity|SkipStepChance|DoubleDamageChance|WeakSpotChance|InstantCutChance|FlatMaxHealth|PercentMaxHealth|PercentIncreaseRockBreakChance|PercentMinInterval|PercentMaxInterval|FlatMaxInterval|FlatFishChance|PercentPreparingInterval|PercentHeatingInterval|PercentStirringInterval)$)/;
 
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 const score = (option: GearOption) => Math.max(option.xpGain ?? 0, option.outputGain ?? 0) + (option.bonuses.length > 0 ? 1e-6 : 0);
 
 /** Task goals that count one recipe, by goal type. */
-const RECIPE_GOALS = new Set([
+/**
+ * How a guild task's goal maps onto a skill's recipes: which recipes count
+ * towards it, and how much one action adds. Goal fields name a recipe outright
+ * (`Recipe`, `Animal`) or narrow by a field the recipes share (`Category`,
+ * `PotionGroup`, a pickpocket's `Location` is its area).
+ */
+const GOAL_RECIPE_FIELDS: Record<string, string> = { Recipe: 'Id', Animal: 'Id' };
+const GOAL_MATCH_FIELDS: Record<string, string> = {
+  Category: 'Category', Subcategory: 'Subcategory', PotionGroup: 'PotionGroup', Potency: 'Potency', TargetType: 'RecipeType',
+};
+const COUNT_GOALS = new Set([
   'WoodcuttingCutTree', 'MiningMineRock', 'FishingFishRecipe', 'CookRecipe', 'ArtisanCreateRecipe', 'FiremakingBurnRecipe',
+  'FarmingHarvestRecipe', 'HuntingTrapAnimal', 'HuntingTrapAnimalLocation', 'ThievingPickpocketTargetType',
+  'HerbloreBrewPotionGroup', 'HerbloreBrewPotionCategory',
 ]);
+
+interface GoalFit { recipes: SkillRecipe[]; perAction: (recipe: SkillRecipe, rate: ActionRate, totals: ActionTotals) => number; note?: string }
+
+function goalFit(context: ProgressContext, type: string, data: Record<string, unknown>, recipes: SkillRecipe[]): GoalFit | null {
+  const field = (object: GameObject, name: string) => (typeof object[name] === 'string' ? shortId(object[name] as string) : null);
+  const matches = (recipe: SkillRecipe) => Object.entries(data).every(([key, value]) => {
+    if (typeof value !== 'string' || !value) return true;
+    const wanted = shortId(value);
+    if (GOAL_RECIPE_FIELDS[key]) return recipe.id === wanted;
+    // A pickpocket area is the target's category; a hunting area is the animal's location.
+    if (key === 'Location') return (type === 'ThievingPickpocketTargetType' ? field(recipe.object, 'Category') : field(recipe.object, 'Location')) === wanted;
+    if (GOAL_MATCH_FIELDS[key]) return field(recipe.object, GOAL_MATCH_FIELDS[key]) === wanted;
+    if (key === 'GoalCategory') return Array.isArray(recipe.object.GoalCategories)
+      && (recipe.object.GoalCategories as unknown[]).some((entry) => typeof entry === 'string' && shortId(entry) === wanted);
+    return true;
+  });
+  const count = (_recipe: SkillRecipe, rate: ActionRate) => (data.UseOutputQuantity === true ? rate.products : 1);
+  if (data.WithoutFail === true) {
+    // Only catches on the first attempt count.
+    return { recipes: recipes.filter(matches), perAction: (recipe, _rate, totals) => firstTrapChance(recipe, totals), note: 'counting first-attempt catches' };
+  }
+  if (COUNT_GOALS.has(type) || type === 'ArtisanCreateRecipeGoalCategory') {
+    const fit: GoalFit = { recipes: recipes.filter(matches), perAction: count };
+    return shortId(recipes[0]?.entity ?? '') === 'Farming' ? { ...fit, note: 'on one plot' } : fit;
+  }
+  if (type === 'ArtisanCompleteStep') {
+    // Every step counts, skipped ones too; a recipe of n steps adds n.
+    return { recipes: recipes.filter(matches), perAction: (recipe) => Math.max(1, num(recipe.object.Steps, 1)) };
+  }
+  if (type === 'ActionGainItemValue') {
+    // The products' sale value in the goal's currency.
+    const currency = typeof data.Currency === 'string' ? shortId(data.Currency) : 'GoldPieces';
+    const value = (recipe: SkillRecipe) => {
+      const product = (recipe.object.Product ?? (Array.isArray(recipe.object.Products) ? recipe.object.Products[0] : null)) as { Item?: unknown } | null;
+      const item = typeof product?.Item === 'string' ? context.object('Item', product.Item) : undefined;
+      const sells = item?.SellsFor as { Currency?: unknown; Quantity?: unknown } | undefined;
+      return typeof sells?.Currency === 'string' && shortId(sells.Currency) === currency ? num(sells.Quantity) : 0;
+    };
+    return { recipes: recipes.filter((recipe) => value(recipe) > 0), perAction: (recipe, rate) => value(recipe) * rate.products, note: 'selling value of the products' };
+  }
+  if ((type === 'ArtisanPreserveItem' || type === 'PreserveHerbloreItem') && typeof data.Item === 'string') {
+    // Each action saves its ingredients at the preservation chance.
+    const item = shortId(data.Item);
+    const uses = (recipe: SkillRecipe) => {
+      const ingredients = isRecord(recipe.object.Ingredients) && Array.isArray(recipe.object.Ingredients.Items)
+        ? recipe.object.Ingredients.Items as { Item?: unknown; Quantity?: unknown }[] : [];
+      return ingredients.reduce((total, entry) => total + (typeof entry.Item === 'string' && shortId(entry.Item) === item ? num(entry.Quantity, 1) : 0), 0);
+    };
+    return {
+      recipes: recipes.filter((recipe) => uses(recipe) > 0),
+      perAction: (recipe, _rate, totals) => uses(recipe) * Math.min(0.8, totals.preservation),
+      note: 'at your Input Preservation chance',
+    };
+  }
+  return null;
+}
 
 function guildPlan(context: ProgressContext, entity: string, bonuses: ActiveBonus[]): GuildPlan | null {
   const progress = context.guild(entity);
   if (!progress) return null;
   const next = progress.ranks[progress.rankIndex + 1] ?? null;
   const pointsNeeded = next ? Math.max(0, next.threshold - progress.earned) : 0;
-  const recipes = new Map(skillRecipes(context, entity).map((recipe) => [recipe.id, recipe]));
+  const recipes = skillRecipes(context, entity);
 
   const tasks: TaskEstimate[] = [];
+  // Level tasks: the XP still to gain at the best XP per hour among open recipes.
+  const skillXp = context.save.skills.find((skill) => skill.name === shortId(entity))?.xp ?? 0;
+  let fastest: { xpPerHour: number; name: string } | null = null;
+  for (const candidate of recipes) {
+    if (recipeAccess(context, candidate).status === 'unmet') continue;
+    const rate = actionRate(candidate, actionTotals(bonuses, recipeScope(candidate)));
+    const xpPerHour = rate && rate.seconds > 0 && !rate.per ? rate.xp * 3600 / rate.seconds : 0;
+    if (xpPerHour > (fastest?.xpPerHour ?? 0)) fastest = { xpPerHour, name: candidate.name };
+  }
   for (const task of progress.tasks) {
-    if (task.status === 'met' || task.max === null) continue;
+    if (task.status === 'met') continue;
+    if (task.max === null) {
+      // Only a level in this guild's own skill can be reached by training here.
+      const component = isRecord(task.check?.data?.Component) ? task.check.data.Component : null;
+      const level = task.check?.type === 'Level' && typeof task.check.data?.Level === 'number'
+        && (!component || component.Entity === entity) ? task.check.data.Level : null;
+      if (level === null || level > xpAtLevelTable.length) continue;
+      const remaining = Math.max(0, xpAtLevel(level) - skillXp);
+      tasks.push({
+        id: task.id, label: task.label, category: task.categoryName, points: task.points,
+        progress: Math.floor(Math.min(skillXp, xpAtLevel(level))), max: xpAtLevel(level),
+        seconds: fastest ? remaining / fastest.xpPerHour * 3600 : null,
+        blocked: null,
+        note: fastest ? `${fastest.name}, ${whole(remaining)} XP to go` : null,
+      });
+      continue;
+    }
     const object = context.object('MasteryGuildTask', task.id);
     const goal = isRecord(object?.Goal) ? object.Goal : null;
     const data = isRecord(goal?.Data) ? goal.Data : {};
-    const recipe = typeof data.Recipe === 'string' ? recipes.get(shortId(data.Recipe)) : undefined;
     const remaining = Math.max(0, task.max - (task.progress ?? 0));
-    let seconds: number | null = null;
-    let blocked: string | null = null;
-    const type = shortId(String(goal?.Type ?? ''));
-    // A task that counts one recipe uses it; one that counts a recipe category uses its quickest open recipe.
-    const matches = (entry: SkillRecipe, field: 'Category' | 'Subcategory') => typeof data[field] !== 'string'
-      || (typeof entry.object[field] === 'string' && shortId(entry.object[field] as string) === shortId(data[field] as string));
-    const candidates = recipe && RECIPE_GOALS.has(type) ? [recipe]
-      : RECIPE_GOALS.has(type) && (typeof data.Category === 'string' || typeof data.Subcategory === 'string')
-        ? [...recipes.values()].filter((entry) => matches(entry, 'Category') && matches(entry, 'Subcategory'))
-      : type === 'ArtisanCreateRecipeGoalCategory' && typeof data.GoalCategory === 'string'
-        ? [...recipes.values()].filter((entry) => Array.isArray(entry.object.GoalCategories)
-          && (entry.object.GoalCategories as unknown[]).some((category) => typeof category === 'string' && shortId(category) === shortId(data.GoalCategory as string)))
-        : [];
+    const fit = goal ? goalFit(context, shortId(String(goal.Type ?? '')), data, recipes) : null;
+    // The open recipe that gets there soonest; failing that, the soonest one still locked.
     let best: { seconds: number; recipe: SkillRecipe; open: boolean } | null = null;
-    for (const candidate of candidates) {
-      const rate = actionRate(candidate, actionTotals(bonuses, recipeScope(candidate)));
-      if (!rate) continue;
+    for (const candidate of fit?.recipes ?? []) {
+      const totals = actionTotals(bonuses, recipeScope(candidate));
+      const rate = actionRate(candidate, totals);
+      const each = rate ? fit!.perAction(candidate, rate, totals) : 0;
+      if (!rate || !(each > 0)) continue;
       const open = recipeAccess(context, candidate).status !== 'unmet';
-      const time = remaining * rate.seconds;
+      const time = (remaining / each) * rate.seconds;
       if (!best || (open && !best.open) || (open === best.open && time < best.seconds)) best = { seconds: time, recipe: candidate, open };
     }
-    if (best) {
-      seconds = best.seconds;
-      if (!best.open) blocked = `${best.recipe.name} needs level ${best.recipe.level}`;
-    }
+    const many = (fit?.recipes.length ?? 0) > 1;
     tasks.push({
       id: task.id, label: task.label, category: task.categoryName, points: task.points,
-      progress: task.progress ?? 0, max: task.max, seconds, blocked,
+      progress: task.progress ?? 0, max: task.max,
+      seconds: best ? best.seconds : null,
+      blocked: best && !best.open ? `${best.recipe.name} needs level ${best.recipe.level}` : null,
+      note: best ? [many ? best.recipe.name : null, fit?.note ?? null].filter(Boolean).join(', ') || null : null,
     });
   }
   // Quickest first: open tasks with an estimate by time per point, then the rest by how far along they are.
@@ -309,9 +395,22 @@ export interface CalculatorBonuses {
   cookingProficiency: number;
   thievingStealth: number;
   thievingPerceptionPercent: number;
+  /** Astrology: percent more knowledge per observation. */
+  knowledgePercent: number;
+  /** Agility: the path modifiers, as fractions. */
+  agility: AgilityModifiers;
+  /** Hunting: the animal's journal level from the save. */
+  journalLevel: number | null;
+  /** Woodcutting drops, in percent and extra items: Bird and Eagle Nests per hit, other items per cut. */
+  birdNestChancePercent: number;
+  eagleNestChancePercent: number;
+  onCutChancePercent: number;
+  nestQuantityBonus: number;
 }
 
 const normalized = (id: string) => shortId(id).toLowerCase().replace(/[^a-z0-9]/g, '');
+const ITEM_KEY = new Set(['Item']);
+const whole = (value: number) => Math.round(value).toLocaleString('en-US');
 
 /** Finds the game recipe behind a calculator action and adds up what the save's bonuses do to it. */
 export function calculatorBonuses(context: ProgressContext, all: ActiveBonus[], skill: string, actionId: string): CalculatorBonuses | null {
@@ -324,6 +423,11 @@ export function calculatorBonuses(context: ProgressContext, all: ActiveBonus[], 
   const base = actionRate(recipe, actionTotals([], scope));
   const boosted = actionRate(recipe, { ...totals, skipStep: 0 });
   const sum = (stat: string) => bonuses.reduce((total, bonus) => total + (bonus.stat === stat ? bonus.value : 0), 0);
+  // Drop bonuses name the item they are for, so they never reach the action as a whole.
+  const drops = bonusesFor(all, entity).filter((bonus) => !bonus.conditional && reachesAction(bonus, scope, ITEM_KEY));
+  const drop = (stat: string, item?: string) => drops.reduce((total, bonus) =>
+    total + (bonus.stat === stat && (item === undefined ? !bonus.scope.Item : bonus.scope.Item === item) ? bonus.value : 0), 0);
+  const other = (name: string) => totals.other[name] ?? 0;
   return {
     recipe,
     bonuses,
@@ -335,5 +439,21 @@ export function calculatorBonuses(context: ProgressContext, all: ActiveBonus[], 
     cookingProficiency: sum('CookingAction.FlatProficiency'),
     thievingStealth: sum('ThievingAction.FlatStealth'),
     thievingPerceptionPercent: round(sum('ThievingAction.PercentPerception') * 100),
+    knowledgePercent: round(other('PercentKnowledge') * 100),
+    agility: {
+      intervalReduction: Math.max(0, -totals.intervalPercent),
+      difficultyReduction: Math.max(0, -other('FlatObstacleDifficulty')),
+      trapSuccessBonus: other('FlatTrapSuccessChance'),
+      skipChance: other('SkipObstacleChance'),
+      retryChance: other('RepeatFailedObstacleChance'),
+      damageAvoidance: other('AvoidDamageChance'),
+      damageReduction: Math.max(0, -other('PercentDamageTaken')),
+      entryPreservation: other('EntryCostPreservationChance'),
+    },
+    journalLevel: recipe.extra?.journalLevel ?? null,
+    birdNestChancePercent: round(drop('WoodcuttingAction.FlatOnHitItemChance', 'BirdNest') * 100),
+    eagleNestChancePercent: round(drop('WoodcuttingAction.FlatOnHitItemChance', 'EagleNest') * 100),
+    onCutChancePercent: round(drop('WoodcuttingAction.FlatOnCutItemChance') * 100),
+    nestQuantityBonus: drop('WoodcuttingAction.FlatOnHitItemQuantity', 'BirdNest'),
   };
 }
