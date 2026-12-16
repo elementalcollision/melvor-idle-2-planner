@@ -94,6 +94,8 @@ export const decodedSaveSchema = z.object({
   }))).nullish(),
   /** Pets by id: true once unlocked. */
   pets: z.record(gameId, z.boolean()).nullish(),
+  /** Each skill's toolbelt (gear, tool, potion and utilities) by slot id, for every skill but combat. */
+  toolbelts: z.record(gameId, z.record(gameId, equippedItemSchema)).nullish(),
   /** Combat equipment by slot id. */
   equipment: z.record(gameId, equippedItemSchema).nullish(),
   /** Combat setup: the active loadout's gear and choices, and what each other saved loadout holds. */

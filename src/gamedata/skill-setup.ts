@@ -1,0 +1,339 @@
+// One skill's setup: what its bonuses add up to, which toolbelt gear would help
+// most, and the quickest way to the next Mastery Guild rank.
+
+import {
+  actionTotals, bonusesFor, collectBonuses, itemBonuses, reachesAction, toolbeltItem, type ActionTotals, type ActiveBonus,
+} from './bonuses.ts';
+import type { GameObject } from './game-data.ts';
+import type { GuildProgress, GuildRank } from './mastery-guild.ts';
+import { describeBonuses } from './modifiers.ts';
+import { rankedSources, type ItemIndex, type RankedSource } from './item-sources.ts';
+import { evaluateRequirements, shortId, type ProgressContext, type RequirementResult } from './requirements.ts';
+import { actionRate, perHour, recipeAccess, recipeScope, skillRecipes, type ActionRate, type SkillRecipe } from './skill-rates.ts';
+
+export interface RecipeRate {
+  recipe: SkillRecipe;
+  access: RequirementResult;
+  rate: ActionRate | null;
+  xpPerHour: number | null;
+  productsPerHour: number | null;
+}
+
+export interface SetupSlot {
+  id: string;
+  name: string;
+  type: string;
+  x: number;
+  y: number;
+  /** Requirements to unlock the slot, when it is not open yet. */
+  locked: RequirementResult | null;
+  current: { item: string; name: string; quantity: number; potion: boolean } | null;
+  bonuses: ActiveBonus[];
+}
+
+export interface GearOption {
+  item: string;
+  name: string;
+  owned: number;
+  equipped: boolean;
+  requirements: RequirementResult;
+  bonuses: ActiveBonus[];
+  /** Change in XP per hour on the chosen recipe against the slot's current item, as a fraction; null when not modelled. */
+  xpGain: number | null;
+  outputGain: number | null;
+  /** Bonuses that do not change the chosen recipe's rates (other recipes, drops, other skills). */
+  uncounted: ActiveBonus[];
+  source: RankedSource | null;
+}
+
+export interface TaskEstimate {
+  id: string;
+  label: string;
+  category: string;
+  points: number;
+  progress: number;
+  max: number;
+  /** Seconds left with the current setup, when the task is a count of one modelled recipe. */
+  seconds: number | null;
+  /** The recipe the task counts, when its level or another requirement is not met yet. */
+  blocked: string | null;
+}
+
+export interface GuildPlan {
+  progress: GuildProgress;
+  next: GuildRank | null;
+  pointsNeeded: number;
+  /** What the next rank gives: bonuses, items and slots. */
+  rewards: string[];
+  tasks: TaskEstimate[];
+  /** The quickest estimable open tasks towards the next rank: their points and hours. */
+  quickest: { points: number; hours: number; tasks: number } | null;
+}
+
+export interface SkillSetup {
+  entity: string;
+  skill: string;
+  level: number;
+  bonuses: ActiveBonus[];
+  recipes: RecipeRate[];
+  reference: RecipeRate | null;
+  totals: ActionTotals | null;
+  slots: SetupSlot[];
+  guild: GuildPlan | null;
+}
+
+const num = (value: unknown, fallback = 0) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** Skills with a toolbelt, in the game's order. Combat has its own simulator. */
+export function setupSkills(context: ProgressContext): string[] {
+  return Object.entries(context.data.EntityConfig ?? {})
+    .filter(([entity, config]) => entity !== 'MelvorBase:Combat' && Array.isArray((config as Record<string, unknown>)?.ToolbeltSlots)
+      && ((config as { ToolbeltSlots: unknown[] }).ToolbeltSlots.length > 0))
+    .map(([entity]) => entity);
+}
+
+function rateFor(recipe: SkillRecipe, bonuses: ActiveBonus[], context: ProgressContext): RecipeRate {
+  const rate = actionRate(recipe, actionTotals(bonuses, recipeScope(recipe)));
+  const hourly = rate ? perHour(rate) : null;
+  return { recipe, access: recipeAccess(context, recipe), rate, xpPerHour: hourly?.xp ?? null, productsPerHour: hourly?.products ?? null };
+}
+
+function slotsFor(context: ProgressContext, entity: string, bonuses: ActiveBonus[]): SetupSlot[] {
+  const config = context.data.EntityConfig?.[entity] as { ToolbeltSlots?: { Id?: string }[] } | undefined;
+  const equipped = context.save.toolbelts?.[entity] ?? {};
+  return (config?.ToolbeltSlots ?? []).flatMap((entry) => {
+    const slot = context.object('ToolbeltSlot', String(entry.Id ?? ''));
+    if (!slot) return [];
+    const unlock = evaluateRequirements(slot.UnlockRequirements, context);
+    const held = equipped[`MelvorBase:${slot.Id}`] ?? equipped[slot.Id];
+    const grid = isRecord(slot.GridPosition) ? slot.GridPosition : {};
+    const type = shortId(String(slot.FitsType ?? slot.Id));
+    return [{
+      id: slot.Id,
+      name: typeof slot.DisplayName === 'string' ? slot.DisplayName : slot.Id,
+      type,
+      x: num(grid.X),
+      y: num(grid.Y),
+      locked: unlock.status === 'met' ? null : unlock,
+      current: held ? { item: shortId(held.item), name: context.name('Item', held.item), quantity: held.quantity, potion: toolbeltItem(context, held.item)?.consumable ?? false } : null,
+      bonuses: bonuses.filter((bonus) => bonus.source.slot === slot.Id),
+    }];
+  }).sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/** Builds a skill's setup with every bonus the save shows. `referenceId` picks the recipe gains are measured on. */
+export function skillSetup(context: ProgressContext, entity: string, referenceId?: string | null, all = collectBonuses(context)): SkillSetup {
+  const bonuses = bonusesFor(all, entity);
+  const recipes = skillRecipes(context, entity).map((recipe) => rateFor(recipe, bonuses, context));
+  // Measure on the recipe asked for, else the one the character is doing now, else the best XP the bank can keep going.
+  const activity = context.save.activity.kind && shortId(context.save.activity.kind) === shortId(entity) && context.save.activity.target
+    ? shortId(context.save.activity.target) : null;
+  const stocked = recipes.filter((entry) => entry.access.status !== 'unmet' && entry.xpPerHour !== null && hasIngredients(context, entry.recipe.object));
+  const reference = recipes.find((entry) => entry.recipe.id === referenceId)
+    ?? recipes.find((entry) => entry.recipe.id === activity && entry.xpPerHour !== null)
+    ?? stocked.reduce<RecipeRate | null>((best, entry) => (!best || (entry.xpPerHour ?? 0) > (best.xpPerHour ?? 0) ? entry : best), null);
+  return {
+    entity,
+    skill: shortId(entity),
+    level: context.level(entity) ?? 1,
+    bonuses,
+    recipes,
+    reference,
+    totals: reference ? actionTotals(bonuses, recipeScope(reference.recipe)) : null,
+    slots: slotsFor(context, entity, bonuses),
+    guild: guildPlan(context, entity, bonuses),
+  };
+}
+
+/** Whether the bank holds one action's worth of a recipe's ingredients (recipes without any always do). */
+export function hasIngredients(context: ProgressContext, recipe: GameObject): boolean {
+  const ingredients = isRecord(recipe.Ingredients) ? recipe.Ingredients.Items : null;
+  return !Array.isArray(ingredients) || (ingredients as { Item?: unknown; Quantity?: unknown }[])
+    .every((entry) => typeof entry.Item !== 'string' || context.banked(entry.Item) >= num(entry.Quantity, 1));
+}
+
+/** Every item that fits a slot, with what it would change on the reference recipe. */
+export function slotOptions(context: ProgressContext, setup: SkillSetup, slot: SetupSlot, index: ItemIndex): GearOption[] {
+  const without = setup.bonuses.filter((bonus) => bonus.source.slot !== slot.id);
+  const reference = setup.reference;
+  const scope = reference ? recipeScope(reference.recipe) : null;
+  const base = reference ? actionRate(reference.recipe, actionTotals(setup.bonuses, scope!)) : null;
+  const options: GearOption[] = [];
+  for (const object of context.data.Objects.Item ?? []) {
+    const info = toolbeltItem(context, object.Id);
+    if (!info || info.slotType !== slot.type) continue;
+    const bonuses = itemBonuses(context, object.Id, slot.id);
+    const rate = reference && base ? actionRate(reference.recipe, actionTotals([...without, ...bonuses], scope!)) : null;
+    const xpGain = rate && base ? (rate.xp / rate.seconds) / (base.xp / base.seconds) - 1 : null;
+    const outputGain = rate && base ? (rate.products / rate.seconds) / (base.products / base.seconds) - 1 : null;
+    options.push({
+      item: object.Id,
+      name: context.name('Item', object.Id),
+      owned: context.banked(object.Id),
+      equipped: slot.current?.item === object.Id,
+      requirements: evaluateRequirements(info.requirements, context),
+      bonuses,
+      xpGain: xpGain === null ? null : round(xpGain),
+      outputGain: outputGain === null ? null : round(outputGain),
+      uncounted: scope ? bonuses.filter((bonus) => !reachesAction(bonus, scope) || !COUNTED_STATS.test(bonus.stat)) : bonuses,
+      source: rankedSources(index, object.Id, context)[0] ?? null,
+    });
+  }
+  return options.sort((a, b) => Number(b.equipped) - Number(a.equipped)
+    || score(b) - score(a)
+    || Number(b.owned > 0) - Number(a.owned > 0)
+    || a.name.localeCompare(b.name));
+}
+
+/** Stats the rate model counts; anything else is listed beside the gain. */
+const COUNTED_STATS = /^(Experience\.PercentXPGained|Global\.|\w+Action\.(PercentInterval|FlatInterval|DoublingChance|PreservationChance|FlatProductQuantity|PercentProductQuantity|SkipStepChance|DoubleDamageChance|WeakSpotChance|InstantCutChance|FlatMaxHealth|PercentMaxHealth|PercentIncreaseRockBreakChance|PercentMinInterval|PercentMaxInterval|FlatMaxInterval|FlatFishChance|PercentPreparingInterval|PercentHeatingInterval|PercentStirringInterval)$)/;
+
+const round = (value: number) => Math.round(value * 1e6) / 1e6;
+const score = (option: GearOption) => Math.max(option.xpGain ?? 0, option.outputGain ?? 0) + (option.bonuses.length > 0 ? 1e-6 : 0);
+
+/** Task goals that count one recipe, by goal type. */
+const RECIPE_GOALS = new Set([
+  'WoodcuttingCutTree', 'MiningMineRock', 'FishingFishRecipe', 'CookRecipe', 'ArtisanCreateRecipe', 'FiremakingBurnRecipe',
+]);
+
+function guildPlan(context: ProgressContext, entity: string, bonuses: ActiveBonus[]): GuildPlan | null {
+  const progress = context.guild(entity);
+  if (!progress) return null;
+  const next = progress.ranks[progress.rankIndex + 1] ?? null;
+  const pointsNeeded = next ? Math.max(0, next.threshold - progress.earned) : 0;
+  const recipes = new Map(skillRecipes(context, entity).map((recipe) => [recipe.id, recipe]));
+
+  const tasks: TaskEstimate[] = [];
+  for (const task of progress.tasks) {
+    if (task.status === 'met' || task.max === null) continue;
+    const object = context.object('MasteryGuildTask', task.id);
+    const goal = isRecord(object?.Goal) ? object.Goal : null;
+    const data = isRecord(goal?.Data) ? goal.Data : {};
+    const recipe = typeof data.Recipe === 'string' ? recipes.get(shortId(data.Recipe)) : undefined;
+    const remaining = Math.max(0, task.max - (task.progress ?? 0));
+    let seconds: number | null = null;
+    let blocked: string | null = null;
+    const type = shortId(String(goal?.Type ?? ''));
+    // A task that counts one recipe uses it; one that counts a recipe category uses its quickest open recipe.
+    const matches = (entry: SkillRecipe, field: 'Category' | 'Subcategory') => typeof data[field] !== 'string'
+      || (typeof entry.object[field] === 'string' && shortId(entry.object[field] as string) === shortId(data[field] as string));
+    const candidates = recipe && RECIPE_GOALS.has(type) ? [recipe]
+      : RECIPE_GOALS.has(type) && (typeof data.Category === 'string' || typeof data.Subcategory === 'string')
+        ? [...recipes.values()].filter((entry) => matches(entry, 'Category') && matches(entry, 'Subcategory'))
+      : type === 'ArtisanCreateRecipeGoalCategory' && typeof data.GoalCategory === 'string'
+        ? [...recipes.values()].filter((entry) => Array.isArray(entry.object.GoalCategories)
+          && (entry.object.GoalCategories as unknown[]).some((category) => typeof category === 'string' && shortId(category) === shortId(data.GoalCategory as string)))
+        : [];
+    let best: { seconds: number; recipe: SkillRecipe; open: boolean } | null = null;
+    for (const candidate of candidates) {
+      const rate = actionRate(candidate, actionTotals(bonuses, recipeScope(candidate)));
+      if (!rate) continue;
+      const open = recipeAccess(context, candidate).status !== 'unmet';
+      const time = remaining * rate.seconds;
+      if (!best || (open && !best.open) || (open === best.open && time < best.seconds)) best = { seconds: time, recipe: candidate, open };
+    }
+    if (best) {
+      seconds = best.seconds;
+      if (!best.open) blocked = `${best.recipe.name} needs level ${best.recipe.level}`;
+    }
+    tasks.push({
+      id: task.id, label: task.label, category: task.categoryName, points: task.points,
+      progress: task.progress ?? 0, max: task.max, seconds, blocked,
+    });
+  }
+  // Quickest first: open tasks with an estimate by time per point, then the rest by how far along they are.
+  tasks.sort((a, b) => {
+    const aTime = a.seconds !== null && !a.blocked ? a.seconds / Math.max(1, a.points) : Infinity;
+    const bTime = b.seconds !== null && !b.blocked ? b.seconds / Math.max(1, b.points) : Infinity;
+    return aTime - bTime || b.progress / b.max - a.progress / a.max;
+  });
+
+  let quickest: GuildPlan['quickest'] = null;
+  if (next && pointsNeeded > 0) {
+    let points = 0;
+    let seconds = 0;
+    let count = 0;
+    for (const task of tasks) {
+      if (points >= pointsNeeded || task.seconds === null || task.blocked) break;
+      points += task.points;
+      seconds += task.seconds;
+      count += 1;
+    }
+    if (count > 0) quickest = { points, hours: seconds / 3600, tasks: count };
+  }
+  return { progress, next, pointsNeeded, rewards: next ? rankRewards(context, entity, next.id) : [], tasks, quickest };
+}
+
+function requiresRank(requirements: unknown, entity: string, rank: string): boolean {
+  return Array.isArray(requirements) && requirements.some((requirement) => {
+    const data = isRecord(requirement) && isRecord(requirement.Data) ? requirement.Data : null;
+    const component = data && isRecord(data.Component) ? data.Component : null;
+    return shortId(String((requirement as { Type?: unknown }).Type ?? '')) === 'MasteryGuildRank'
+      && component?.Entity === entity && typeof data?.Rank === 'string' && shortId(data.Rank) === rank;
+  });
+}
+
+/** What reaching a guild rank gives: bonuses, items and toolbelt slots. */
+export function rankRewards(context: ProgressContext, entity: string, rank: string): string[] {
+  const out: string[] = [];
+  for (const bonus of context.data.Objects.MasteryGuildBonus ?? []) {
+    if (!requiresRank(bonus.Requirements, entity, rank)) continue;
+    const rewards = isRecord(bonus.Rewards) ? bonus.Rewards : {};
+    out.push(...describeBonuses(rewards.Bonuses, context));
+    for (const item of Array.isArray(rewards.Items) ? rewards.Items as { Item?: unknown; Quantity?: unknown }[] : []) {
+      if (typeof item.Item === 'string') out.push(`${num(item.Quantity, 1).toLocaleString()} × ${context.name('Item', item.Item)}`);
+    }
+  }
+  const config = context.data.EntityConfig?.[entity] as { ToolbeltSlots?: { Id?: string }[] } | undefined;
+  for (const entry of config?.ToolbeltSlots ?? []) {
+    const slot: GameObject | undefined = context.object('ToolbeltSlot', String(entry.Id ?? ''));
+    if (slot && requiresRank(slot.UnlockRequirements, entity, rank)) out.push(`Opens the ${typeof slot.DisplayName === 'string' ? slot.DisplayName : slot.Id} slot`);
+  }
+  return out;
+}
+
+/** What the save's bonuses do to one calculator action, in the calculator's own units. */
+export interface CalculatorBonuses {
+  recipe: SkillRecipe;
+  /** The bonuses that reach this recipe, for listing. */
+  bonuses: ActiveBonus[];
+  /** Percent, e.g. 18 for +18% XP. */
+  xpPercent: number;
+  doublingPercent: number;
+  stepSkippingPercent: number;
+  /** Seconds per action with these bonuses, over seconds without them (step skipping left out). */
+  intervalFactor: number;
+  /** Extra items per action on the main product. */
+  flatProduct: number;
+  cookingProficiency: number;
+  thievingStealth: number;
+  thievingPerceptionPercent: number;
+}
+
+const normalized = (id: string) => shortId(id).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** Finds the game recipe behind a calculator action and adds up what the save's bonuses do to it. */
+export function calculatorBonuses(context: ProgressContext, all: ActiveBonus[], skill: string, actionId: string): CalculatorBonuses | null {
+  const entity = `MelvorBase:${skill}`;
+  const recipe = skillRecipes(context, entity).find((entry) => normalized(entry.id) === normalized(actionId));
+  if (!recipe) return null;
+  const scope = recipeScope(recipe);
+  const bonuses = bonusesFor(all, entity).filter((bonus) => reachesAction(bonus, scope));
+  const totals = actionTotals(bonuses, scope);
+  const base = actionRate(recipe, actionTotals([], scope));
+  const boosted = actionRate(recipe, { ...totals, skipStep: 0 });
+  const sum = (stat: string) => bonuses.reduce((total, bonus) => total + (bonus.stat === stat ? bonus.value : 0), 0);
+  return {
+    recipe,
+    bonuses,
+    xpPercent: round(totals.xpPercent * 100),
+    doublingPercent: round(Math.min(1, totals.doubling) * 100),
+    stepSkippingPercent: round(Math.min(1, totals.skipStep) * 100),
+    intervalFactor: base && boosted && base.seconds > 0 ? boosted.seconds / base.seconds : 1,
+    flatProduct: totals.flatProduct,
+    cookingProficiency: sum('CookingAction.FlatProficiency'),
+    thievingStealth: sum('ThievingAction.FlatStealth'),
+    thievingPerceptionPercent: round(sum('ThievingAction.PercentPerception') * 100),
+  };
+}

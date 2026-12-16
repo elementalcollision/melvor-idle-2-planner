@@ -198,6 +198,7 @@ describe('save decoder', () => {
     );
 
     expect(save.woodcuttingToolbelt).toEqual({ Axe: 'MelvorBase:Iron_Axe' });
+    expect(save.toolbelts).toEqual({ 'MelvorBase:Woodcutting': { Axe: { item: 'MelvorBase:Iron_Axe', quantity: 1 } } });
     expect(save.shopPurchases).toEqual({ 'MelvorBase:Extra_Bank_Slot': 2 });
     expect(save.woodyUnlocked).toBe(true);
     expect(save.unknownComponents).toEqual([]);
@@ -339,9 +340,7 @@ describe.runIf(localSaves.length > 0)('local game saves', () => {
         bankItems: Object.keys(save.bank.items).length,
         bankTrailing: save.bank.unknownTrailingBytes,
         walletKeys: Object.keys(save.wallet),
-        toolbelts: [save.woodcuttingToolbelt, save.miningToolbelt, save.fishingToolbelt, save.thievingToolbelt].map(
-          (slots) => (slots ? Object.keys(slots).length : null),
-        ),
+        toolbelts: save.toolbelts ? Object.keys(save.toolbelts).length : null,
         agility: save.agilityTechniqueXp,
         constellations: save.astrologyConstellations ? Object.keys(save.astrologyConstellations).length : null,
         shopPurchases: save.shopPurchases ? Object.keys(save.shopPurchases).length : null,
