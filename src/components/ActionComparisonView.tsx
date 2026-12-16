@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { compareGatheringAction, compareTrainingAction } from '../action-comparison';
 import type { ArtisanAction } from '../data/artisan';
 import { resourceRecipesForCharacter } from '../data/resource-recipes';
-import { skillCalculators } from '../data/skill-calculators';
+import { useCalculatorData } from '../gamedata/calculator-data';
 import { findSkillId, skillProgress } from '../data/skills';
 import { levelForXp, xpAtLevel, xpTableSource } from '../data/xp-table';
 import { mergePlanningInventory, type Inventory } from '../resource-planner';
@@ -115,7 +115,8 @@ function RouteDetails({ route, skill, formatDuration }: {
 
 function CompareSkill({ skill, save, inventoryOverrides, formatDuration }: Props & { skill: ComparisonSkill }) {
   const gathering = skill === 'Woodcutting' || skill === 'Mining';
-  const actions = skillCalculators[skill].actions;
+  const { calculators } = useCalculatorData();
+  const actions = calculators[skill].actions;
   const artisanActions = actions.filter((action): action is ArtisanAction => 'steps' in action);
   const candidates = actions.filter(({ baseXp }) => baseXp > 0);
   const example = skill === 'Smithing' || gathering ? examples[skill] : undefined;
@@ -131,7 +132,7 @@ function CompareSkill({ skill, save, inventoryOverrides, formatDuration }: Props
   const [stepSkip, setStepSkip] = useState('0');
   const progress = save ? skillProgress(save.skills, skill) : null;
   const fallbackLevel = progress?.level ?? example?.level ?? 1;
-  const recipes = useMemo(() => gathering ? [] : resourceRecipesForCharacter(save), [save, gathering]);
+  const recipes = useMemo(() => gathering ? [] : resourceRecipesForCharacter(save, true, calculators), [save, gathering, calculators]);
   const inventory = useMemo(() => mergePlanningInventory(save?.bank.items, inventoryOverrides, useBank),
     [save, inventoryOverrides, useBank]);
   const currencyBalances = useBank && save ? { GoldPieces: save.gp.startsWith('-') ? 0n : BigInt(save.gp) } : undefined;

@@ -3,6 +3,20 @@ import { z } from 'zod';
 const safeName = z.string().max(256);
 const finiteXp = z.number().finite().nonnegative();
 const integerCount = z.number().int().nonnegative().max(10_000_000);
+const gameId = z.string().min(1).max(256);
+const progressState = z.number().int().min(0).max(15);
+
+/** A quest as the save records it. States: 0 not started, 1 active, 2 step/task complete, 3 quest complete. */
+export const questProgressSchema = z.object({
+  state: progressState,
+  steps: z.record(z.string().max(64), z.object({
+    state: progressState,
+    tasks: z.record(z.string().max(64), z.object({
+      state: progressState,
+      goals: z.record(z.string().max(64), z.object({ progress: z.number().finite(), complete: z.boolean() })),
+    })),
+  })),
+});
 
 export const decodedSkillSchema = z.object({
   name: z.string().min(1).max(128),
@@ -55,6 +69,26 @@ export const decodedSaveSchema = z.object({
     triggerMet: z.boolean(),
   })).nullish(),
   woodyUnlocked: z.boolean().nullish(),
+  /** Quest progress by quest id; quests never started may be absent. */
+  quests: z.record(gameId, questProgressSchema).nullish(),
+  /** Lifetime statistics by statistic id: a number, or counts by object id (item, enemy, animal…). */
+  statistics: z.record(gameId, z.union([z.number().finite(), z.record(gameId, z.number().finite())])).nullish(),
+  /** Mastery Guild task progress by skill and task id. */
+  masteryGuilds: z.record(gameId, z.record(gameId, z.object({
+    goalComplete: z.boolean().nullable(),
+    progress: z.number().finite().nullable(),
+    triggerMet: z.boolean(),
+  }))).nullish(),
+  /** Pets by id: true once unlocked. */
+  pets: z.record(gameId, z.boolean()).nullish(),
+  /** Combat equipment by slot id. */
+  equipment: z.record(gameId, z.object({ item: gameId, quantity: z.number().int() })).nullish(),
+  /** Hunting journal: per-animal discovery and journal XP, and unique rare species and collectables found. */
+  huntingJournal: z.object({
+    animals: z.record(gameId, z.object({ discovered: z.boolean(), xp: z.number().finite().nonnegative() })),
+    uniqueRareSpecies: z.number().int().nonnegative().nullable(),
+    uniqueCollectables: z.number().int().nonnegative().nullable(),
+  }).nullish(),
   unknownComponents: z.array(z.object({
     entity: z.string().min(1).max(256),
     component: z.string().min(1).max(256),

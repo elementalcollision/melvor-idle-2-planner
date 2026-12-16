@@ -2,6 +2,58 @@
 
 A local-first planner for Melvor Idle 2 with skill calculators, an inventory-aware Resource Planner, and read-only save imports.
 
+## Use it in a browser (Mac, Windows, Linux)
+
+The planner runs entirely in the browser. Saves and game data are read from your own computer and never uploaded.
+
+```bash
+npm ci
+npm run dev
+```
+
+Open the address it prints. When the planner runs on the same computer as the game, it loads your latest save by itself (see below), in any browser.
+
+### Your latest save, automatically
+
+While `npm run dev` or `npm run preview` is running, the planner's own server reads the game's save folder on this computer. The planner then:
+
+- loads the newest save when it opens, so there is nothing to import or paste;
+- checks every 15 seconds, and whenever you switch back to the planner, and loads the save again only when the game has written a newer one (a LIVE tag in the top bar shows it is following);
+- follows whichever character the game saved last, or one save you choose in **Settings → Latest local save**.
+
+Loading another save or a profile pauses this until you click the refresh button in the top bar. Only requests from this computer are answered; only `save_*.sav` files are read, and the folder holding the account token is skipped. If the game keeps its saves somewhere other than the default, start the planner with `MELVOR_SAVE_DIR=/path/to/folder npm run dev`.
+
+### Load a save by hand
+
+When the planner is hosted elsewhere, click the folder button in the top bar. Chrome, Edge, Brave and Arc can remember the save folder and refresh it automatically; Safari and Firefox can import a `.sav` file or a pasted save string. To use the folder, choose **Save folder**:
+
+- **Mac:** `~/Library/Application Support/Games By Malcs/Melvor Idle 2`. Finder dialogs hide this folder; press ⌘⇧G in the picker and paste the path, or drag the folder from Finder onto the dialog.
+- The planner searches that folder for `save_*.sav` files, including Steam saves, and skips the folder that holds your account token.
+- Turn on **Settings → Automatically refresh selected save** to follow your progress while you play. Unchanged files are not decoded again.
+
+New save versions are read part by part. If a game update changes one part of the save, only that part is skipped and reported; skills, bank and everything else still load.
+
+### Load the current game data
+
+Each game update can add items, recipes and requirements. Import the data from your installed game so the planner follows the game the same day:
+
+- **Command line (finds the Steam install):** `npm run ingest`, then reload the page. It also prints what changed since the last build. The files go to `public/game-data/`, which is git-ignored.
+- **In the browser:** **Settings → Game data**, then choose or drop `Melvor2.pck`. On a Mac it is at `~/Library/Application Support/Steam/steamapps/common/Melvor Idle 2/Melvor2.app/Contents/Resources/Melvor2.pck`.
+
+Every imported build is kept, so you can switch back if an update causes problems. The game data belongs to the game's developer: it is read from your own copy and must not be committed or redistributed.
+
+With game data loaded, the skill calculators, action comparison, resource planner and game database use the game's own recipes: XP, levels, times and ingredients come from the game, and recipes added by an update appear marked NEW. **Settings → Game data** lists what differs from the bundled tables. Mechanics the game data does not spell out (woodcutting hit timing, rock health, brewing time) still come from the bundled tables.
+
+**Unlocks** shows, for each skill, what you can do, what is still locked even though your level is high enough (shop purchases, toolbelt items, earlier potions, and so on), and what comes next. Requirements the save does not expose yet, such as quest progress, are marked as unknown rather than guessed.
+
+### Check a new save version
+
+Real saves are personal and are not committed. To check the decoder against your own saves:
+
+```bash
+MELVOR_PLANNER_TEST_SAVES="/path/to/save_a.sav:/path/to/save_b.sav" npx vitest run src/save
+```
+
 ## Install on Windows
 
 Download the **Windows x64 installer** from the latest release. Run the setup file, then open **Melvor Idle 2 Planner** from the Start menu. [Download the latest release](https://github.com/newb74820/melvor-idle-2-planner/releases/latest)
@@ -36,7 +88,7 @@ On the Dashboard, click **Import character**. Choose your Melvor Idle 2 save fol
 
 ## Preview in a browser
 
-With the dependencies installed, run `npm.cmd run dev` and open the local URL printed in PowerShell. The browser preview supports manual calculator inputs. Save importing and refreshing require the desktop app.
+With the dependencies installed, run `npm.cmd run dev` and open the local URL printed in PowerShell. Save import, folder refresh and game-data import all work in the browser; see [Use it in a browser](#use-it-in-a-browser-mac-windows-linux).
 
 To run the frontend tests, use `npm.cmd test`.
 

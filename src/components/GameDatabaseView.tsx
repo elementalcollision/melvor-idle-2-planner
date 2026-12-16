@@ -1,6 +1,7 @@
 import { ChevronDown, ExternalLink, Search } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { databaseActions, databaseItems, type DatabaseAction } from '../data/game-database';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { buildGameDatabase, type DatabaseAction } from '../data/game-database';
+import { useCalculatorData } from '../gamedata/calculator-data';
 import { skillCatalog, type SkillId } from '../data/skills';
 import { xpAtLevelTable, xpTableSource } from '../data/xp-table';
 import type { DecodedSave } from '../schemas/save';
@@ -9,8 +10,6 @@ const categories = ['Items', 'Actions', 'Skills', 'XP table'] as const;
 type Category = (typeof categories)[number];
 const pageSize = 20;
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
-const actionsByKey = new Map(databaseActions.map((action) => [action.key, action]));
-const itemsById = new Map(databaseItems.map((item) => [item.id, item]));
 
 type Props = {
   save: DecodedSave | null;
@@ -29,7 +28,7 @@ function ActionList({ title, actions, onSelect }: {
     {actions.length ? <ul>{actions.map((action) => <li key={action.key}>
       <button className="database-link" type="button" onClick={() => onSelect(action)}>{action.name}</button>
       <span className="planner-note"> · {action.skill}{action.skill !== 'Shop' && action.hasLevelRequirement !== false && ` level ${action.requiredLevel}`}</span>
-    </li>)}</ul> : <p className="planner-note">None recorded in the bundled data.</p>}
+    </li>)}</ul> : <p className="planner-note">None recorded in the planner data.</p>}
   </section>;
 }
 
@@ -40,6 +39,16 @@ export default function GameDatabaseView({ save, onOpenSkill, onPlanItem, format
   const [page, setPage] = useState(0);
   const [selection, setSelection] = useState<{ category: 'Items' | 'Actions'; id: string } | null>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const { calculators } = useCalculatorData();
+  const { databaseActions, databaseItems, actionsByKey, itemsById } = useMemo(() => {
+    const { actions, items } = buildGameDatabase(calculators);
+    return {
+      databaseActions: actions,
+      databaseItems: items,
+      actionsByKey: new Map(actions.map((action) => [action.key, action])),
+      itemsById: new Map(items.map((item) => [item.id, item])),
+    };
+  }, [calculators]);
   const selectedItem = selection?.category === 'Items' ? itemsById.get(selection.id) : undefined;
   const selectedAction = selection?.category === 'Actions' ? actionsByKey.get(selection.id) : undefined;
   const actionSkill = selectedAction?.skill === 'Shop' ? undefined : selectedAction?.skill;
@@ -138,6 +147,11 @@ export default function GameDatabaseView({ save, onOpenSkill, onPlanItem, format
             selectedAction.skill === 'Shop' || selectedAction.hasLevelRequirement === false ? undefined : `Level ${selectedAction.requiredLevel}`]
             .filter(Boolean).join(' · ')}</p>
           {selectedAction.prerequisite && <p className="planner-warning">{selectedAction.prerequisite}</p>}
+          {selectedAction.gameDataStatus && <p className={`planner-note game-data-note ${selectedAction.gameDataStatus}`}>
+            {selectedAction.gameDataStatus === 'added' ? 'New in the imported game data.'
+              : selectedAction.gameDataStatus === 'missing' ? 'Not in the imported game data; shown with the bundled values.'
+              : `Updated from the imported game data: ${selectedAction.gameDataNotes?.join('; ')}.`}
+          </p>}
           {selectedAction.skill !== 'Shop' && <p className="planner-note">
             {number.format(selectedAction.baseXp)} base XP
             {selectedAction.timing && ` · ${selectedAction.timing.label} ${formatDuration(selectedAction.timing.seconds)}`}
