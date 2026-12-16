@@ -55,6 +55,9 @@ const ItemSourcesView = lazy(() => import('./components/ItemSourcesView'));
 const HuntingJournalView = lazy(() => import('./components/HuntingJournalView'));
 const CombatView = lazy(() => import('./components/CombatView'));
 
+/** A skill id from the address: `#guild/Strength` and `#guild/MelvorBase:Strength` both name MelvorBase:Strength. */
+const qualified = (detail: string) => (detail.includes(':') ? detail : `MelvorBase:${detail}`);
+
 
 const numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const chanceFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
@@ -212,10 +215,10 @@ function App() {
   const [progressionSkill, setProgressionSkill] = useState<ProgressionSkill>(progressionSkills[0]);
   const [resourceTargetId, setResourceTargetId] = useState<string>();
   const [focusQuest, setFocusQuest] = useState<string | null>(initialRoute?.view === 'quests' ? initialRoute.detail : null);
-  const [guildSkill, setGuildSkill] = useState<string | null>(initialRoute?.view === 'guild' && initialRoute.detail ? `MelvorBase:${initialRoute.detail}` : null);
+  const [guildSkill, setGuildSkill] = useState<string | null>(initialRoute?.view === 'guild' && initialRoute.detail ? qualified(initialRoute.detail) : null);
   const [sourceItem, setSourceItem] = useState<string | null>(initialRoute?.view === 'items' ? initialRoute.detail : null);
   const [combatRoute, setCombatRoute] = useState<string | null>(initialRoute?.view === 'combat' ? initialRoute.detail : null);
-  const [setupSkill, setSetupSkill] = useState<string | null>(initialRoute?.view === 'skills' && initialRoute.detail ? `MelvorBase:${initialRoute.detail}` : null);
+  const [setupSkill, setSetupSkill] = useState<string | null>(initialRoute?.view === 'skills' && initialRoute.detail ? qualified(initialRoute.detail) : null);
   const [journalRevision, setJournalRevision] = useState(0);
   const [passiveAction, setPassiveAction] = useState<{ skill: 'Farming' | 'Ranching'; id: string }>();
   const [colorScheme, setColorScheme] = useState(readColorScheme);
@@ -583,8 +586,8 @@ function App() {
     if (view === 'quests') setFocusQuest(detail);
     if (view === 'items' && detail) setSourceItem(detail);
     if (view === 'combat') setCombatRoute(detail);
-    if (view === 'guild' && detail) setGuildSkill(`MelvorBase:${detail}`);
-    if (view === 'skills' && detail) setSetupSkill(`MelvorBase:${detail}`);
+    if (view === 'guild' && detail) setGuildSkill(qualified(detail));
+    if (view === 'skills' && detail) setSetupSkill(qualified(detail));
     if (view === 'calculator' && detail) {
       const skill = findSkillId(detail);
       if (skill) { openSkill(skill); return; }

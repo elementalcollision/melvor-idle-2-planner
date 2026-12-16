@@ -540,7 +540,7 @@ export function ammoNeeded(weapon: EquipItem | undefined): string | null {
   return required && weapon?.ammoType !== required ? required : null;
 }
 
-function totalStats(item: EquipItem): number {
+export function totalStats(item: EquipItem): number {
   return Object.entries(item.stats).reduce((sum, [stat, value]) => sum + (LOWER_IS_BETTER.test(stat) ? -value : value), 0) + item.power;
 }
 

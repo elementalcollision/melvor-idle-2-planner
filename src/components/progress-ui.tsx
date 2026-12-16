@@ -95,6 +95,7 @@ export function SetupPanel({ needsGameData, needsSave, onOpenSettings, onImportS
 }
 
 export function formatHours(ms: number): string {
+  if (ms < 59_500) return `${Math.max(1, Math.round(ms / 1000))} s`;
   const minutes = Math.round(ms / 60_000);
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);

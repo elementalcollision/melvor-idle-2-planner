@@ -5,6 +5,7 @@ import {
   actionTotals, affectsAction, bonusesFor, collectBonuses, itemBonuses, reachesAction, toolbeltItem, type ActionTotals, type ActiveBonus,
 } from './bonuses.ts';
 import type { AgilityModifiers } from '../data/agility.ts';
+import { combatTaskTime, combatXpRate, isCombatGoal, type CombatRates } from './combat-tasks.ts';
 import { xpAtLevel, xpAtLevelTable } from '../data/xp-table.ts';
 import type { GameObject } from './game-data.ts';
 import type { GuildProgress, GuildRank } from './mastery-guild.ts';
@@ -61,6 +62,8 @@ export interface TaskEstimate {
   blocked: string | null;
   /** How the estimate was made, when that is not plain: the recipe used, one farm plot… */
   note: string | null;
+  /** Timed from fights with the player's own loadouts. */
+  combat?: boolean;
 }
 
 export interface GuildPlan {
@@ -268,7 +271,11 @@ function goalFit(context: ProgressContext, type: string, data: Record<string, un
   return null;
 }
 
-function guildPlan(context: ProgressContext, entity: string, bonuses: ActiveBonus[]): GuildPlan | null {
+/**
+ * A skill's guild progress with a time for each open task it can estimate, quickest first. Combat tasks need
+ * `combat`: fight rates for the player's own loadouts, from the combat worker.
+ */
+export function guildPlan(context: ProgressContext, entity: string, bonuses: ActiveBonus[], combat: CombatRates | null = null): GuildPlan | null {
   const progress = context.guild(entity);
   if (!progress) return null;
   const next = progress.ranks[progress.rankIndex + 1] ?? null;
@@ -285,6 +292,9 @@ function guildPlan(context: ProgressContext, entity: string, bonuses: ActiveBonu
     const xpPerHour = rate && rate.seconds > 0 && !rate.per ? rate.xp * 3600 / rate.seconds : 0;
     if (xpPerHour > (fastest?.xpPerHour ?? 0)) fastest = { xpPerHour, name: candidate.name };
   }
+  // Combat skills train by fighting: the best XP per hour among your own loadouts' fights.
+  const fighting = !fastest && combat ? combatXpRate(combat, shortId(entity)) : null;
+  if (fighting) fastest = fighting;
   for (const task of progress.tasks) {
     if (task.status === 'met') continue;
     if (task.max === null) {
@@ -300,6 +310,7 @@ function guildPlan(context: ProgressContext, entity: string, bonuses: ActiveBonu
         seconds: fastest ? remaining / fastest.xpPerHour * 3600 : null,
         blocked: null,
         note: fastest ? `${fastest.name}, ${whole(remaining)} XP to go` : null,
+        combat: fighting !== null,
       });
       continue;
     }
@@ -307,7 +318,17 @@ function guildPlan(context: ProgressContext, entity: string, bonuses: ActiveBonu
     const goal = isRecord(object?.Goal) ? object.Goal : null;
     const data = isRecord(goal?.Data) ? goal.Data : {};
     const remaining = Math.max(0, task.max - (task.progress ?? 0));
-    const fit = goal ? goalFit(context, shortId(String(goal.Type ?? '')), data, recipes) : null;
+    const goalType = shortId(String(goal?.Type ?? ''));
+    if (combat && isCombatGoal(goalType)) {
+      const time = combatTaskTime(combat, goalType, data, remaining);
+      tasks.push({
+        id: task.id, label: task.label, category: task.categoryName, points: task.points,
+        progress: task.progress ?? 0, max: task.max,
+        seconds: time?.seconds ?? null, blocked: time?.blocked ?? null, note: time?.note ?? null, combat: time?.seconds != null,
+      });
+      continue;
+    }
+    const fit = goal ? goalFit(context, goalType, data, recipes) : null;
     // The open recipe that gets there soonest; failing that, the soonest one still locked.
     let best: { seconds: number; recipe: SkillRecipe; open: boolean } | null = null;
     for (const candidate of fit?.recipes ?? []) {

@@ -383,6 +383,8 @@ export interface StyleDef {
   maxHit: { type: 'StrengthBonus'; bonusStat: string; levels: { level: string; ratio: number }[] }
     | { type: 'DamageBonus'; maxHitStat: string; bonusStat: string; levels: { level: string; ratio: number }[] };
   usesSpells: boolean;
+  /** Level weights for a fighter's combat level in this style (the game data's CombatLevelRatios). */
+  combatLevel: { level: string; ratio: number }[];
 }
 
 export interface AreaDef {
@@ -573,6 +575,7 @@ export class CombatData {
           ? { type: 'DamageBonus', maxHitStat: short(formulaData.MaxHitStat), bonusStat: short(formulaData.DamageBonusStat), levels: levelRatios(formulaData.Levels) }
           : { type: 'StrengthBonus', bonusStat: short(formulaData.StrengthBonusStat), levels: levelRatios(formulaData.Levels) },
         usesSpells: style.UsesSpells === true,
+        combatLevel: levelRatios(style.CombatLevelRatios),
       });
     }
     for (const type of objects(data, 'WeaponType')) this.weaponTypes.set(type.Id, list(type.Stances).map(short));
