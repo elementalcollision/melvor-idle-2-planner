@@ -11,6 +11,8 @@ export interface EnemyFacts {
   style: string;
   armour: number;
   ward: number;
+  /** Most hitpoints: a hit only counts for single-hit tasks if the enemy has that much left. */
+  hp: number;
   /** Fought in a combat area, so it can be killed over and over; otherwise only in a dungeon. */
   inArea: boolean;
   unlocked: boolean;
@@ -46,6 +48,8 @@ export interface FightRate {
    * cannot heal past full health.
    */
   stealPerHour: number;
+  /** Your damage the enemy's ward soaks up, for tasks to have it negated. */
+  wardPerHour: number;
   /** Landed normal hits, and the damage range one deals, for big-hit tasks. */
   landedPerHour: number;
   hit: { low: number; high: number; multiplier: number; crit: number; critMultiplier: number };
@@ -117,7 +121,7 @@ export interface CombatTaskTime {
   note: string | null;
 }
 
-const COUNT_GOALS: Record<string, (fight: FightRate, data: Record<string, unknown>) => number> = {
+const COUNT_GOALS: Record<string, (fight: FightRate, data: Record<string, unknown>, enemy: EnemyFacts) => number> = {
   CombatKillEnemy: (fight) => fight.killsPerHour,
   CombatDamageEnemy: (fight) => fight.damagePerHour,
   CombatEvadeAttacks: (fight) => fight.evadesPerHour,
@@ -126,8 +130,22 @@ const COUNT_GOALS: Record<string, (fight: FightRate, data: Record<string, unknow
   CombatStealHitpoints: (fight) => fight.stealPerHour,
   CombatApplyEffect: (fight, data) => fight.effects?.[shortId(data.Effect)]?.applied ?? 0,
   CombatDamageDealtByEffect: (fight, data) => fight.effects?.[shortId(data.CombatEffect)]?.damage ?? 0,
-  CombatSingleHitDamage: (fight, data) => fight.landedPerHour * chanceAtLeast(fight.hit, num(data.MinDamage)),
+  CombatDamageNegatedByWard: (fight) => fight.wardPerHour,
+  CombatSingleHitDamage: (fight, data, enemy) =>
+    fight.landedPerHour * chanceAtLeast(fight.hit, num(data.MinDamage)) * withHpLeft(fight, enemy, num(data.MinDamage)),
 };
+
+/**
+ * The share of a fight's hits that land while the enemy still has `damage` hitpoints: the game counts only damage
+ * actually dealt, so a big hit on an enemy nearly dead falls short.
+ */
+export function withHpLeft(fight: FightRate, enemy: EnemyFacts, damage: number): number {
+  if (enemy.hp < damage) return 0;
+  const hits = fight.killsPerHour > 0 ? fight.landedPerHour / fight.killsPerHour : 0;
+  if (!(hits > 1)) return 1;
+  const perHit = enemy.hp / hits;
+  return Math.min(1, (Math.floor((enemy.hp - damage) / perHit) + 1) / hits);
+}
 
 /** Whether this goal type is one the combat rates can time. */
 export const isCombatGoal = (type: string) => type in COUNT_GOALS || type === 'CombatKillEnemyTime';
@@ -240,7 +258,7 @@ export function combatTaskTime(rates: CombatRates, type: string, data: Record<st
   const fastest = (fights: FightRate[]) => {
     let best: { fight: FightRate; rate: number } | null = null;
     for (const fight of fights) {
-      const rate = perHour(fight, data);
+      const rate = perHour(fight, data, rates.enemies[fight.enemy]);
       if (!(rate > 0)) continue;
       if (!best || rank(fight) > rank(best.fight) || (rank(fight) === rank(best.fight) && rate > best.rate)) best = { fight, rate };
     }
@@ -250,6 +268,10 @@ export function combatTaskTime(rates: CombatRates, type: string, data: Record<st
   if (!best) {
     if (type === 'CombatSingleHitDamage') {
       const hardest = Math.max(...fitting.map((fight) => fight.hit.high * fight.hit.multiplier * (fight.hit.crit > 0 ? fight.hit.critMultiplier : 1)));
+      const most = Math.max(...fitting.map((fight) => rates.enemies[fight.enemy].hp));
+      if (hardest >= num(data.MinDamage) && most < num(data.MinDamage)) {
+        return { seconds: null, blocked: `a hit counts only up to the hitpoints the enemy has left, and none you can fight here has ${num(data.MinDamage).toLocaleString('en-US')}`, note: null };
+      }
       return { seconds: null, blocked: `your hardest hits reach about ${Math.floor(hardest).toLocaleString('en-US')}; it needs ${num(data.MinDamage).toLocaleString('en-US')}`, note: null };
     }
     if (type === 'CombatStealHitpoints') return { seconds: null, blocked: 'none of your loadouts has lifesteal, and no item you can get now gives any', note: null };

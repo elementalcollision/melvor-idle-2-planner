@@ -35,7 +35,7 @@ export interface Estimate {
   problems: string[];
 }
 
-const SAMPLES = 8;
+const SAMPLES = 16;
 
 /** Average damage one landed hit of these parts does, with crits, resistance, ward and armour. */
 function landedHitDamage(parts: AttackDef['hits'][number]['damage'], a: Derived, d: Derived, attacker: FighterBase): number {
@@ -52,19 +52,76 @@ function landedHitDamage(parts: AttackDef['hits'][number]['damage'], a: Derived,
   }
   if (high <= 0) return 0;
   const multiplier = (1 + d.damageTaken + damageTakenFromAttacks(attacker, d)) * (1 - resistance(a, d)) * (1 - d.negation);
-  // Armour stops counting once a hit gets through it, which in most fights is the first hit or two.
-  const armour = d.armour > 0 && high * multiplier < d.armour ? d.armour : 0;
-  let total = 0;
-  for (let index = 0; index < SAMPLES; index++) {
-    const raw = low + (high - low) * (index + 0.5) / SAMPLES;
-    const normal = Math.max(1, raw * multiplier - armour);
-    const crit = Math.max(1, raw * a.critMultiplier * multiplier - armour);
-    total += (1 - a.crit) * normal + a.crit * crit;
+  // Armour takes its value off each attack until one gets through it with at least that value left over (one
+  // that hits for twice the armour or more), and then stays broken until the next enemy, as the game does.
+  const armour = d.armour;
+  const spreads: [number, number, number][] = [[1 - a.crit, low * multiplier, high * multiplier], [a.crit, low * a.critMultiplier * multiplier, high * a.critMultiplier * multiplier]];
+  /** Average of max(1, value - off) over values spread evenly from `from` to `to`. */
+  const mean = (from: number, to: number, off: number) => {
+    let total = 0;
+    for (let index = 0; index < SAMPLES; index++) total += Math.max(1, from + (to - from) * (index + 0.5) / SAMPLES - off);
+    return total / SAMPLES;
+  };
+  let open = 0;
+  for (const [share, from, to] of spreads) if (share > 0) open += share * mean(from, to, 0);
+  if (!(armour > 0)) return open;
+  // Split each spread at twice the armour: hits below it are cut by the armour, hits above it break it.
+  let breaks = 0;
+  let below = 0;
+  let above = 0;
+  for (const [share, from, to] of spreads) {
+    if (!(share > 0)) continue;
+    const cut = 2 * armour;
+    const over = to <= from ? (from >= cut ? 1 : 0) : Math.min(1, Math.max(0, (to - cut) / (to - from)));
+    breaks += share * over;
+    if (over > 0) above += share * over * (Math.max(cut, from) + to) / 2 - share * over * armour;
+    if (over < 1) below += share * (1 - over) * mean(from, Math.min(to, cut), armour);
   }
-  return total / SAMPLES;
+  if (breaks <= 0) return below / (1 - breaks);
+  const armoured = below / (1 - breaks);
+  const breaking = above / breaks;
+  // Hits a kill takes: k armoured hits, then the one that breaks the armour, then open hits, with k following the
+  // chance each hit breaks it.
+  const hp = d.maxHp;
+  const before = Math.ceil(hp / armoured);
+  let expected = 0;
+  let chance = 1;
+  let k = 0;
+  for (; k < Math.min(before, 2000) && chance > 1e-9; k++) {
+    const dealt = k * armoured + breaking;
+    expected += chance * breaks * (dealt >= hp ? k + Math.min(1, (hp - k * armoured) / breaking) : k + 1 + (hp - dealt) / open);
+    chance *= 1 - breaks;
+  }
+  if (chance > 1e-9) {
+    const at = k >= before ? Infinity : k + 1 / breaks;
+    expected += chance * (at * armoured >= hp ? hp / armoured : at + (hp - at * armoured) / open);
+  }
+  return hp / expected;
 }
 
 interface Pace { damagePerTurn: number; msPerTurn: number; landedPerTurn: number }
+
+/**
+ * Landed hits a kill takes against a ward, and the damage the ward soaks up. The game takes the share of ward
+ * still left off each hit (a full ward lets 1 damage through) and wears the ward down by 1 a hit, or 2 on a double
+ * ward damage roll; `perHit` is that wear on average.
+ */
+export function throughWard(average: number, hp: number, ward: number, perHit: number): { hits: number; soaked: number } {
+  if (!(average > 0)) return { hits: Infinity, soaked: 0 };
+  let dealt = 0;
+  let soaked = 0;
+  let hits = 0;
+  for (let left = ward; left > 0; left -= perHit) {
+    const through = Math.max(1, average * (1 - left / ward));
+    // The last hit of the kill may land while the ward is still up; count it in part, as an average does.
+    const share = Math.min(1, (hp - dealt) / through);
+    hits += share;
+    soaked += share * average * left / ward;
+    if (share < 1) return { hits, soaked };
+    dealt += through;
+  }
+  return { hits: hits + Math.max(0, hp - dealt) / average, soaked };
+}
 
 /** Expected damage and time per turn over the fighter's mix of normal and special attacks. */
 function pace(attacker: FighterBase, a: Derived, defender: Derived): Pace {
@@ -102,6 +159,8 @@ export interface FightEstimate {
   playerInterval: number;
   problems: string[];
   built: BuiltFight;
+  /** What one of your landed hits does on average, special attacks included, before the enemy's ward. */
+  averageHit: number;
 }
 
 /** One kill of one enemy. */
@@ -116,8 +175,9 @@ export function estimateKill(context: FightContext, setup: Setup, enemy: EnemyDe
   let killMs = Infinity;
   let playerTurns = 0;
   if (problems.length === 0 && mine.damagePerTurn > 0) {
-    // Ward soaks roughly half its value in hits before damage gets through in full.
-    const wardTurns = e.maxWard > 0 && mine.landedPerTurn > 0 ? e.maxWard / 2 / mine.landedPerTurn : 0;
+    // A ward soaks part of the first few hits, so a kill takes more of them.
+    const average = mine.landedPerTurn > 0 ? mine.damagePerTurn / mine.landedPerTurn : 0;
+    const wardTurns = e.maxWard > 0 && average > 0 ? (throughWard(average, e.maxHp, e.maxWard, 1 + p.doubleWard).hits - e.maxHp / average) / mine.landedPerTurn : 0;
     playerTurns = e.maxHp / mine.damagePerTurn + 0.5 + wardTurns;
     killMs = playerTurns * mine.msPerTurn;
   } else if (problems.length === 0) problems.push('Your attacks cannot damage it.');
@@ -144,6 +204,7 @@ export function estimateKill(context: FightContext, setup: Setup, enemy: EnemyDe
     playerInterval: p.interval,
     problems,
     built,
+    averageHit: mine.landedPerTurn > 0 ? mine.damagePerTurn / mine.landedPerTurn : 0,
   };
 }
 

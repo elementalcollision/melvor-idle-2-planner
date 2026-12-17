@@ -63,8 +63,8 @@ function changeDetail(change: LoadoutSuggestion): string {
       + `Tasks that ask for prayers costing up to ${change.need} in all are timed with these.`;
   }
   if (change.kind === 'lifesteal') {
-    return `In ${change.base} it steals about ${perHour(change.perHour ?? 0)} HP an hour from ${change.reference}, counting only HP you had lost. `
-      + 'Tasks to steal HP are timed with it.';
+    return `In ${change.base} it steals about ${perHour(change.perHour ?? 0)} HP an hour from ${change.reference}, at least 1 a hit, counting only HP you had lost. `
+      + 'It is picked for the quickest total over the lifesteal tasks, and they are timed with it.';
   }
   const amount = change.measure === 'damage' ? `deals about ${perHour(change.perHour ?? 0)} ${change.need} damage an hour to`
     : `applies ${change.need} about ${perHour(change.perHour ?? 0)} times an hour to`;
@@ -213,8 +213,11 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
           </div>)}
           {combatGuild && <p className="adv-note">{combatPending ? 'Timing these tasks with your loadouts…'
             : 'Combat times use your live loadout and each saved one, in every stance their weapons allow, against every enemy the task accepts. '
-              + 'Warnings mark fights the simulator does not call safe, and bosses are counted over dungeon runs. Lifesteal counts only HP you had lost. '
-              + 'Stun and bleed tasks are timed by simulating the likeliest quickest fights. Ward tasks are not timed.'}</p>}
+              + 'Warnings mark fights the simulator does not call safe, and bosses are counted over dungeon runs. '
+              + 'Lifesteal heals at least 1 HP for each hit that deals damage, and counts only HP you had lost. '
+              + 'A ward soaks the share of each hit it still has left and wears down by 1 a hit, which is how ward tasks are timed. '
+              + 'Armour stays on until one hit gets through it with at least its value left over. '
+              + 'Stun and bleed tasks are timed by simulating the likeliest quickest fights.'}</p>}
         </section>
       </>}
       {overview.length > 0 && <details className="settings-section unlock-done">

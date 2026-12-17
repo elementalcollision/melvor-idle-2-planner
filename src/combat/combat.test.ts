@@ -7,6 +7,7 @@ import { decodeCompressedSave } from '../save/decoder';
 import type { EquipItem } from './data';
 import { analyze, catalog, CombatSession, defaultOptions, detail, overview } from './engine';
 import { combatLevel, guildRates } from './guild-rates';
+import type { EnemyFacts } from '../gamedata/combat-tasks';
 import { bonusesFor, collectBonuses } from '../gamedata/bonuses';
 import { guildPlan } from '../gamedata/skill-setup';
 import { goalValue, score, type Estimate } from './estimate';
@@ -173,6 +174,28 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
     // Effect counts come from simulated fights, and only appear on fights of loadouts that can apply the effect.
     for (const entry of rates.fights.filter((fight) => fight.effects)) {
       for (const counts of Object.values(entry.effects!)) expect(counts.applied >= 0 && counts.damage >= 0).toBe(true);
+    }
+    // Ward tasks count only what an enemy's ward soaks up, so only warded enemies in open areas have a rate.
+    for (const entry of rates.fights) {
+      const facts = rates.enemies[entry.enemy];
+      if (!(facts.ward > 0) || !facts.inArea) expect(entry.wardPerHour).toBe(0);
+    }
+    // Armour (which breaks only to a hit that gets through it with its value left over) and ward (which soaks the
+    // share of it left) are estimated close to what the simulator, which follows the game's rules, finds.
+    const own = new Map(session.ownLoadouts().map((entry) => [entry.title, entry.setup]));
+    for (const has of [(facts: EnemyFacts) => facts.armour > 0, (facts: EnemyFacts) => facts.ward > 0]) {
+      const fight = rates.fights.filter((entry) => !entry.suggested && entry.safe && rates.enemies[entry.enemy].inArea && has(rates.enemies[entry.enemy]))
+        .sort((a, b) => b.killsPerHour - a.killsPerHour)[0];
+      if (!fight) continue;
+      const enemy = session.data.enemies.get(rates.enemies[fight.enemy].id)!;
+      const sim = simulate(session.fightContext(session.areaFor(enemy.id)!, false), { ...own.get(fight.loadout)!, stance: fight.stance },
+        { kind: 'enemy', enemy }, { maxMs: 3_600_000, seed: 3 });
+      expect(fight.killsPerHour / sim.killsPerHour, `${enemy.name} kills`).toBeGreaterThan(0.7);
+      expect(fight.killsPerHour / sim.killsPerHour, `${enemy.name} kills`).toBeLessThan(1.3);
+      if (fight.wardPerHour > 0) {
+        expect(fight.wardPerHour / sim.wardNegatedPerHour, `${enemy.name} ward`).toBeGreaterThan(0.7);
+        expect(fight.wardPerHour / sim.wardNegatedPerHour, `${enemy.name} ward`).toBeLessThan(1.3);
+      }
     }
     for (const target of rates.prayerTargets) expect(target.cost).toBeGreaterThan(rates.prayerReach);
     // The rates cross to the page as plain data.

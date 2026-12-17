@@ -9,7 +9,7 @@ import type { CombatRates, EnemyFacts, FightRate, LoadoutSuggestion, PrayerCostT
 import type { GameDataPackage } from '../gamedata/game-data.ts';
 import type { AreaDef, CombatData, EffectApplication, EnemyDef, EquipItem, PrayerDef } from './data.ts';
 import type { CombatSession } from './engine.ts';
-import { estimate, estimateKill } from './estimate.ts';
+import { estimate, estimateKill, throughWard } from './estimate.ts';
 import {
   buildFight, damageTakenFromAttacks, derive, hitChance, isImmune, resistance, resolveStance,
   type BuiltFight, type Derived, type FightContext, type FighterBase, type Setup,
@@ -130,7 +130,7 @@ export function guildRates(session: CombatSession): CombatRates {
     targets.push({ enemy, area, inArea, context, perRun: inArea ? 0 : data.dungeonLineup(area).filter((entry) => entry.enemy === enemy.id).reduce((sum, entry) => sum + entry.count, 0) });
     enemies.push({
       id: enemy.id, name: enemy.name, level: combatLevel(data, enemy), style: data.stances.get(enemy.stance)?.style ?? 'Melee',
-      armour: e.armour, ward: e.maxWard, inArea,
+      armour: e.armour, ward: e.maxWard, hp: e.maxHp, inArea,
       unlocked: session.unlocked(area.requirements) && session.unlocked(enemy.requirements), where: area.name, problem: null,
     });
   }
@@ -149,6 +149,14 @@ export function guildRates(session: CombatSession): CombatRates {
     const theirs = dodgeable(built.enemy, e, p);
     const mine = dodgeable(built.player, p, e);
     const turns = (paidOn: string) => (paidOn === 'Enemy' ? result.enemyTurnsPerHour : result.playerTurnsPerHour);
+    const landedPerHour = inArea ? result.playerTurnsPerHour * mine.landed : 0;
+    const hit = hitSpread(built, p, e);
+    const hitsPerKill = killsPerHour > 0 ? landedPerHour / killsPerHour : 0;
+    // Lifesteal heals at least 1 for each hit that deals damage (the game rounds down, then raises to 1), and
+    // only what you had lost, so no more than the damage you take.
+    const perHit = hitsPerKill > 0 ? e.maxHp / hitsPerKill : 0;
+    const stealPerHour = inArea && p.lifesteal > 0 && perHit > 0
+      ? Math.min(landedPerHour * (1 - e.negation) * Math.max(1, p.lifesteal * perHit - 0.5), result.damagePerHour) : 0;
     const prayerPerHour = setup.prayers.reduce((sum, id) => {
       const prayer = data.prayers.get(id);
       return sum + (prayer ? prayer.cost * turns(prayer.paidOn) : 0);
@@ -166,9 +174,10 @@ export function guildRates(session: CombatSession): CombatRates {
       evadesPerHour: inArea ? Math.max(0, result.enemyTurnsPerHour * (theirs.attempts - theirs.landed)) : 0,
       prayerPerHour: inArea ? prayerPerHour : 0,
       healPerHour: inArea && setup.food ? result.damagePerHour : 0,
-      stealPerHour: inArea ? Math.min(p.lifesteal * killsPerHour * e.maxHp, result.damagePerHour) : 0,
-      landedPerHour: inArea ? result.playerTurnsPerHour * mine.landed : 0,
-      hit: hitSpread(built, p, e),
+      stealPerHour,
+      wardPerHour: inArea && e.maxWard > 0 ? killsPerHour * throughWard(kill.averageHit, e.maxHp, e.maxWard, 1 + p.doubleWard).soaked : 0,
+      landedPerHour,
+      hit,
       xpPerHour: inArea ? result.xpPerHour : {},
     };
   };
@@ -278,9 +287,19 @@ export function guildRates(session: CombatSession): CombatRates {
     }
   }
 
+  // Open fights first, then safe ones, when choosing which to look at more closely.
+  const rank = (entry: FightRate) => (enemies[entry.enemy].unlocked ? 2 : 0) + (entry.safe ? 1 : 0);
   // Lifesteal: when none of your loadouts has any, the item that steals the most, in whichever loadout it suits.
+  // Lifesteal heals at least 1 a hit, so many small hits can steal as much as a few big ones; candidates are
+  // compared on the enemy level ranges the lifesteal tasks ask for, each weighted by how much its tasks ask.
+  const bands = taskStealBands(session.gameData);
   if (!fights.some((entry) => entry.stealPerHour > 0)) {
-    let best: (Candidate<EquipItem> & { base: string; reference: number; share: number }) | null = null;
+    // For each loadout and range, the enemy it lands the most hits on (open and safe first).
+    const picks = new Map(own.map(({ title }) => [title, bands.map((band) => fights
+      .filter((entry) => !entry.suggested && entry.loadout === title && enemies[entry.enemy].inArea && within(enemies[entry.enemy].level, band.min, band.max))
+      .sort((a, b) => rank(b) - rank(a) || b.landedPerHour - a.landedPerHour)[0]?.enemy)]));
+    type Tried = Omit<Candidate<EquipItem>, 'value'> & { base: string; reference: number; share: number; perHour: number; rates: number[] };
+    const tried: Tried[] = [];
     for (const { title, setup } of own) {
       const reference = referenceFor(title);
       if (!reference) continue;
@@ -292,16 +311,30 @@ export function guildRates(session: CombatSession): CombatRates {
           const result = fight(reference.enemy, title, next);
           if (typeof result === 'string' || !result.safe || !(result.stealPerHour > 0)) continue;
           const share = derive(buildFight(targets[reference.enemy].context, next, targets[reference.enemy].enemy).player, data).lifesteal;
-          best = better({ choice: item, setup: next, value: result.stealPerHour, ...how, base: title, reference: reference.enemy, share }, best);
+          const rates = picks.get(title)!.map((index) => {
+            if (index === undefined) return 0;
+            const there = fight(index, title, next);
+            return typeof there === 'string' || !there.safe ? 0 : there.stealPerHour;
+          });
+          tried.push({ choice: item, setup: next, ...how, base: title, reference: reference.enemy, share, perHour: result.stealPerHour, rates });
         }
       }
+    }
+    // The time all the lifesteal tasks would take, over the ranges at least one candidate can steal in.
+    const counted = bands.map((_band, index) => tried.some((entry) => entry.rates[index] > 0));
+    let best: (Candidate<EquipItem> & Tried) | null = null;
+    for (const entry of tried) {
+      let hours = 0;
+      bands.forEach((band, index) => { if (counted[index]) hours += entry.rates[index] > 0 ? band.amount / entry.rates[index] : Infinity; });
+      const value = counted.some(Boolean) ? -hours : entry.perHour;
+      if (value > -Infinity) best = better({ ...entry, value }, best);
     }
     if (best) {
       suggest({
         kind: 'lifesteal', need: String(best.share), style: resolveStance(data, best.setup).stance.style, item: best.choice.id, name: best.choice.name,
         owned: best.owned, how: best.how, hours: best.hours, base: best.base, loadout: `${best.base} with ${best.choice.name}`,
         reference: enemies[best.reference].name, killsPerHour: killsAt(targets[best.reference], best.setup),
-        baseKillsPerHour: killsAt(targets[best.reference], own.find((entry) => entry.title === best!.base)!.setup), perHour: best.value,
+        baseKillsPerHour: killsAt(targets[best.reference], own.find((entry) => entry.title === best!.base)!.setup), perHour: best.perHour,
       }, best.setup);
     }
   }
@@ -346,7 +379,6 @@ export function guildRates(session: CombatSession): CombatRates {
   // For every loadout that puts a wanted effect on enemies, the fights likeliest to be quickest are simulated: the
   // best few in each enemy level range the tasks ask about.
   // A suggested change is only simulated for effects none of your own loadouts applies: tasks use your own first.
-  const rank = (entry: FightRate) => (enemies[entry.enemy].unlocked ? 2 : 0) + (entry.safe ? 1 : 0);
   const ownApply = new Set([...wanted.keys()].filter((effect) => setups.some(({ setup }) => applies(setup, effect))));
   for (const [index, { title, setup }] of fought.entries()) {
     const effects = [...wanted].filter(([effect]) => applies(setup, effect) && (index < setups.length || !ownApply.has(effect)));
@@ -366,6 +398,26 @@ export function guildRates(session: CombatSession): CombatRates {
       const sim = simulate(target.context, setup, { kind: 'enemy', enemy: target.enemy }, { maxMs: EFFECT_SIM_MS, seed: 1 });
       entry.effects = Object.fromEntries(effects.map(([effect]) => [effect, { applied: sim.appliedPerHour[effect] ?? 0, damage: sim.effectDamagePerHour[effect] ?? 0 }]));
     }
+  }
+  // Lifesteal heals on each tick of damage over time too, and only what you have lost, so in each enemy level range
+  // the lifesteal tasks ask about, the fights estimated to steal the most are simulated.
+  for (const { title, setup } of fought) {
+    const stance = resolveStance(data, setup).stance.id;
+    const mine = fights.filter((entry) => entry.loadout === title && entry.stance === stance && entry.stealPerHour > 0);
+    const chosen = new Set<FightRate>();
+    for (const band of bands) {
+      const inBand = mine.filter((entry) => within(enemies[entry.enemy].level, band.min, band.max));
+      for (const entry of inBand.sort((a, b) => rank(b) - rank(a) || b.stealPerHour - a.stealPerHour).slice(0, 3)) chosen.add(entry);
+    }
+    // The enemy a suggested lifesteal item is described against is simulated too, so its figure matches the times.
+    const change = suggestions.find((entry) => entry.kind === 'lifesteal' && entry.loadout === title);
+    const reference = change && mine.find((entry) => enemies[entry.enemy].name === change.reference);
+    if (reference) chosen.add(reference);
+    for (const entry of chosen) {
+      const target = targets[entry.enemy];
+      entry.stealPerHour = simulate(target.context, setup, { kind: 'enemy', enemy: target.enemy }, { maxMs: EFFECT_SIM_MS, seed: 1 }).stolenPerHour;
+    }
+    if (change && reference) change.perHour = reference.stealPerHour;
   }
   return { enemies, fights, loadouts, stanceWeapons, suggestions, prayerReach, prayerTargets };
 }
@@ -465,6 +517,25 @@ function taskEffects(gameData: GameDataPackage): Map<string, EffectWant> {
 }
 
 const within = (value: number, min?: number, max?: number) => (min === undefined || value >= min) && (max === undefined || value <= max);
+
+/** The enemy level ranges Mastery Guild lifesteal tasks ask for, with the hitpoints their tasks ask for in all. */
+function taskStealBands(gameData: GameDataPackage): { min?: number; max?: number; amount: number }[] {
+  const bands = new Map<string, { min?: number; max?: number; amount: number }>();
+  const tail = (value: unknown) => String(value ?? '').slice(String(value ?? '').lastIndexOf(':') + 1);
+  for (const task of gameData.Objects.MasteryGuildTask ?? []) {
+    const goal = task.Goal as { Type?: unknown; Data?: Record<string, unknown> } | undefined;
+    if (tail(goal?.Type) !== 'CombatStealHitpoints') continue;
+    const conditions = Array.isArray(goal?.Data?.Conditions) ? goal.Data.Conditions as { Type?: unknown; Data?: Record<string, unknown> }[] : [];
+    const level = conditions.find((condition) => tail(condition.Type) === 'EnemyCombatLevelCondition')?.Data ?? {};
+    const min = typeof level.MinCombatLevel === 'number' ? level.MinCombatLevel : undefined;
+    const max = typeof level.MaxCombatLevel === 'number' ? level.MaxCombatLevel : undefined;
+    const key = `${min ?? ''}-${max ?? ''}`;
+    const band = bands.get(key) ?? { min, max, amount: 0 };
+    band.amount += typeof goal?.Data?.MaxProgress === 'number' ? goal.Data.MaxProgress : 0;
+    bands.set(key, band);
+  }
+  return [...bands.values()];
+}
 
 /** Whether an item's stats or bonuses give lifesteal on every hit (not only to one effect, such as bleed). */
 function givesLifesteal(item: EquipItem): boolean {

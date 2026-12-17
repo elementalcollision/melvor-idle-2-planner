@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { chanceAtLeast, combatTaskTime, combatXpRate, type CombatRates, type EnemyFacts, type FightRate, type LoadoutSuggestion } from './combat-tasks';
+import { throughWard } from '../combat/estimate';
+import { chanceAtLeast, combatTaskTime, combatXpRate, withHpLeft, type CombatRates, type EnemyFacts, type FightRate, type LoadoutSuggestion } from './combat-tasks';
 
 // Three enemies: a level 12 Ranged golbin in an open area, a level 25 Melee troll in a locked one, and a boss only
 // fought in a dungeon. Two loadouts: Melee (Stab or Slash) and Magic.
 
 const enemy = (id: string, level: number, style: string, extra: Partial<EnemyFacts> = {}): EnemyFacts => ({
-  id, name: id, level, style, armour: 0, ward: 0, inArea: true, unlocked: true, where: `${id} Woods`, problem: null, ...extra,
+  id, name: id, level, style, armour: 0, ward: 0, hp: 1000, inArea: true, unlocked: true, where: `${id} Woods`, problem: null, ...extra,
 });
 const fight = (enemyIndex: number, loadout: string, style: string, stance: string, values: Partial<FightRate> = {}): FightRate => ({
   enemy: enemyIndex, loadout, style, stance, safe: true, prayerCost: 0, killMs: 10_000, killsPerHour: 100, damagePerHour: 5000,
-  evadesPerHour: 300, prayerPerHour: 0, healPerHour: 0, stealPerHour: 0, landedPerHour: 600, hit: { low: 0, high: 100, multiplier: 1, crit: 0, critMultiplier: 1.5 },
+  evadesPerHour: 300, prayerPerHour: 0, healPerHour: 0, stealPerHour: 0, wardPerHour: 0, landedPerHour: 600, hit: { low: 0, high: 100, multiplier: 1, crit: 0, critMultiplier: 1.5 },
   xpPerHour: { Attack: 4000 }, ...values,
 });
 
@@ -62,7 +63,25 @@ describe('combat task times', () => {
     expect(combatTaskTime(rates, 'CombatKillEnemy', { Conditions: [level(200, null)] }, 10)!.note).toBe('no enemy fits');
     // Conditions it does not know leave the task untimed.
     expect(combatTaskTime(rates, 'CombatKillEnemy', { Conditions: [{ Type: 'MelvorBase:SomethingNew', Data: {} }] }, 10)).toBeNull();
-    expect(combatTaskTime(rates, 'CombatDamageNegatedByWard', {}, 10)).toBeNull();
+  });
+
+  it('times ward tasks on the damage an enemy ward soaks up', () => {
+    const hasWard = (min: number, max: number) => ({ Type: 'MelvorBase:CharacterHasWard', Data: { Component: { Component: 'Enemy' }, MinWard: min, MaxWard: max } });
+    const warded: CombatRates = {
+      ...rates,
+      enemies: [...rates.enemies, enemy('Wisp', 30, 'Magic', { ward: 8 })],
+      fights: [...rates.fights, fight(3, 'Live: Melee', 'Melee', 'Stab', { wardPerHour: 2000 })],
+    };
+    expect(combatTaskTime(warded, 'CombatDamageNegatedByWard', { Conditions: [hasWard(1, 10)] }, 4000)).toEqual({ seconds: 7200, blocked: null, note: 'Wisp, Live: Melee, Stab' });
+    expect(combatTaskTime(warded, 'CombatDamageNegatedByWard', { Conditions: [hasWard(11, 20)] }, 4000)!.note).toBe('no enemy fits');
+    // A ward of 8 takes 8/8 of the first hit, 7/8 of the next, and so on, wearing down 1 a hit (2 on a double ward roll).
+    expect(throughWard(50, 1000, 8, 1).soaked).toBeCloseTo(50 * 4.5);
+    expect(throughWard(50, 1000, 8, 2).soaked).toBeCloseTo(50 * (1 + 0.75 + 0.5 + 0.25));
+    expect(throughWard(50, 1000, 0, 1)).toEqual({ hits: 20, soaked: 0 });
+    // An enemy with 1 + 6.25 + 12.5 + 18.75 + 25 = 63.5 HP dies on the fifth hit, while the ward is still 4 of 8.
+    expect(throughWard(50, 63.5, 8, 1)).toEqual({ hits: expect.closeTo(5), soaked: expect.closeTo(50 * (1 + 0.875 + 0.75 + 0.625 + 0.5)) });
+    // With the ward worn away, the rest of the kill goes at 50 a hit.
+    expect(throughWard(50, 1000, 8, 1).hits).toBeCloseTo(8 + (1000 - (1 + 6.25 + 12.5 + 18.75 + 25 + 31.25 + 37.5 + 43.75)) / 50);
   });
 
   it('counts dungeon bosses over runs and checks timed kills', () => {
@@ -81,6 +100,17 @@ describe('combat task times', () => {
     expect(chanceAtLeast({ low: 0, high: 100, multiplier: 0.5, crit: 0, critMultiplier: 1.5 }, 60)).toBe(0);
     const big = combatTaskTime(rates, 'CombatSingleHitDamage', { MinDamage: 50, Conditions: [stance('Slash')] }, 300)!;
     expect(big.seconds).toBeCloseTo(300 / (600 * 0.5) * 3600, 6);
+  });
+
+  it('counts a big hit only while the enemy has that many hitpoints left', () => {
+    // 4 hits a kill on a 120 HP enemy, about 30 each: the first 3 land with 50 or more HP left.
+    const slash = rates.fights[1];
+    expect(withHpLeft(slash, { ...rates.enemies[0], hp: 120 }, 50)).toBeCloseTo(0.75);
+    expect(withHpLeft(slash, { ...rates.enemies[0], hp: 1000 }, 50)).toBe(1);
+    expect(withHpLeft(slash, { ...rates.enemies[0], hp: 40 }, 50)).toBe(0);
+    const frail: CombatRates = { ...rates, enemies: rates.enemies.map((facts) => ({ ...facts, hp: 40 })) };
+    expect(combatTaskTime(frail, 'CombatSingleHitDamage', { MinDamage: 50, Conditions: [level(1, 19)] }, 1)!.blocked)
+      .toBe('a hit counts only up to the hitpoints the enemy has left, and none you can fight here has 50');
   });
 
   it('trains combat levels on the best safe fight in an open area', () => {
