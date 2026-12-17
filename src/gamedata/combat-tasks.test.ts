@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { chanceAtLeast, combatTaskTime, combatXpRate, type CombatRates, type EnemyFacts, type FightRate } from './combat-tasks';
+import { throughWard } from '../combat/estimate';
+import { chanceAtLeast, combatTaskTime, combatXpRate, withHpLeft, type CombatRates, type EnemyFacts, type FightRate, type LoadoutSuggestion } from './combat-tasks';
 
 // Three enemies: a level 12 Ranged golbin in an open area, a level 25 Melee troll in a locked one, and a boss only
 // fought in a dungeon. Two loadouts: Melee (Stab or Slash) and Magic.
 
 const enemy = (id: string, level: number, style: string, extra: Partial<EnemyFacts> = {}): EnemyFacts => ({
-  id, name: id, level, style, armour: 0, ward: 0, inArea: true, unlocked: true, where: `${id} Woods`, problem: null, ...extra,
+  id, name: id, level, style, armour: 0, ward: 0, hp: 1000, inArea: true, unlocked: true, where: `${id} Woods`, problem: null, ...extra,
 });
 const fight = (enemyIndex: number, loadout: string, style: string, stance: string, values: Partial<FightRate> = {}): FightRate => ({
   enemy: enemyIndex, loadout, style, stance, safe: true, prayerCost: 0, killMs: 10_000, killsPerHour: 100, damagePerHour: 5000,
-  evadesPerHour: 300, prayerPerHour: 0, healPerHour: 0, landedPerHour: 600, hit: { low: 0, high: 100, multiplier: 1, crit: 0, critMultiplier: 1.5 },
+  evadesPerHour: 300, prayerPerHour: 0, healPerHour: 0, stealPerHour: 0, wardPerHour: 0, landedPerHour: 600, hit: { low: 0, high: 100, multiplier: 1, crit: 0, critMultiplier: 1.5 },
   xpPerHour: { Attack: 4000 }, ...values,
 });
 
@@ -25,6 +26,8 @@ const rates: CombatRates = {
   loadouts: [{ title: 'Live: Melee', style: 'Melee', stances: ['Stab', 'Slash'], prayerCost: 3 }, { title: 'Magic', style: 'Magic', stances: ['Offensive'], prayerCost: 0 }],
   stanceWeapons: { Crush: ['Mallet', 'Morning Star'] },
   suggestions: [],
+  prayerReach: 3,
+  prayerTargets: [],
 };
 
 const level = (min: number, max: number | null) => ({ Type: 'MelvorBase:EnemyCombatLevelCondition', Data: { Component: { Component: 'Enemy' }, MinCombatLevel: min, MaxCombatLevel: max } });
@@ -60,7 +63,25 @@ describe('combat task times', () => {
     expect(combatTaskTime(rates, 'CombatKillEnemy', { Conditions: [level(200, null)] }, 10)!.note).toBe('no enemy fits');
     // Conditions it does not know leave the task untimed.
     expect(combatTaskTime(rates, 'CombatKillEnemy', { Conditions: [{ Type: 'MelvorBase:SomethingNew', Data: {} }] }, 10)).toBeNull();
-    expect(combatTaskTime(rates, 'CombatApplyEffect', {}, 10)).toBeNull();
+  });
+
+  it('times ward tasks on the damage an enemy ward soaks up', () => {
+    const hasWard = (min: number, max: number) => ({ Type: 'MelvorBase:CharacterHasWard', Data: { Component: { Component: 'Enemy' }, MinWard: min, MaxWard: max } });
+    const warded: CombatRates = {
+      ...rates,
+      enemies: [...rates.enemies, enemy('Wisp', 30, 'Magic', { ward: 8 })],
+      fights: [...rates.fights, fight(3, 'Live: Melee', 'Melee', 'Stab', { wardPerHour: 2000 })],
+    };
+    expect(combatTaskTime(warded, 'CombatDamageNegatedByWard', { Conditions: [hasWard(1, 10)] }, 4000)).toEqual({ seconds: 7200, blocked: null, note: 'Wisp, Live: Melee, Stab' });
+    expect(combatTaskTime(warded, 'CombatDamageNegatedByWard', { Conditions: [hasWard(11, 20)] }, 4000)!.note).toBe('no enemy fits');
+    // A ward of 8 takes 8/8 of the first hit, 7/8 of the next, and so on, wearing down 1 a hit (2 on a double ward roll).
+    expect(throughWard(50, 1000, 8, 1).soaked).toBeCloseTo(50 * 4.5);
+    expect(throughWard(50, 1000, 8, 2).soaked).toBeCloseTo(50 * (1 + 0.75 + 0.5 + 0.25));
+    expect(throughWard(50, 1000, 0, 1)).toEqual({ hits: 20, soaked: 0 });
+    // An enemy with 1 + 6.25 + 12.5 + 18.75 + 25 = 63.5 HP dies on the fifth hit, while the ward is still 4 of 8.
+    expect(throughWard(50, 63.5, 8, 1)).toEqual({ hits: expect.closeTo(5), soaked: expect.closeTo(50 * (1 + 0.875 + 0.75 + 0.625 + 0.5)) });
+    // With the ward worn away, the rest of the kill goes at 50 a hit.
+    expect(throughWard(50, 1000, 8, 1).hits).toBeCloseTo(8 + (1000 - (1 + 6.25 + 12.5 + 18.75 + 25 + 31.25 + 37.5 + 43.75)) / 50);
   });
 
   it('counts dungeon bosses over runs and checks timed kills', () => {
@@ -81,6 +102,17 @@ describe('combat task times', () => {
     expect(big.seconds).toBeCloseTo(300 / (600 * 0.5) * 3600, 6);
   });
 
+  it('counts a big hit only while the enemy has that many hitpoints left', () => {
+    // 4 hits a kill on a 120 HP enemy, about 30 each: the first 3 land with 50 or more HP left.
+    const slash = rates.fights[1];
+    expect(withHpLeft(slash, { ...rates.enemies[0], hp: 120 }, 50)).toBeCloseTo(0.75);
+    expect(withHpLeft(slash, { ...rates.enemies[0], hp: 1000 }, 50)).toBe(1);
+    expect(withHpLeft(slash, { ...rates.enemies[0], hp: 40 }, 50)).toBe(0);
+    const frail: CombatRates = { ...rates, enemies: rates.enemies.map((facts) => ({ ...facts, hp: 40 })) };
+    expect(combatTaskTime(frail, 'CombatSingleHitDamage', { MinDamage: 50, Conditions: [level(1, 19)] }, 1)!.blocked)
+      .toBe('a hit counts only up to the hitpoints the enemy has left, and none you can fight here has 50');
+  });
+
   it('trains combat levels on the best safe fight in an open area', () => {
     expect(combatXpRate(rates, 'Attack')).toEqual({ xpPerHour: 4000, name: 'Golbin, Live: Melee' });
     expect(combatXpRate(rates, 'Strength')?.xpPerHour).toBe(3000);
@@ -89,8 +121,8 @@ describe('combat task times', () => {
   });
 
   it('times a stance your loadouts lack with a suggested weapon, and only when they cannot do the task', () => {
-    const suggestion = (owned: boolean) => ({
-      stance: 'Crush', style: 'Melee', item: 'MelvorBase:Mallet', name: 'Mallet', owned, how: owned ? 'In your bank' : 'Buy it from the shop for 500 GP',
+    const suggestion = (owned: boolean): LoadoutSuggestion => ({
+      kind: 'stance', need: 'Crush', style: 'Melee', item: 'MelvorBase:Mallet', name: 'Mallet', owned, how: owned ? 'In your bank' : 'Buy it from the shop for 500 GP',
       hours: owned ? 0 : 0.01, base: 'Live: Melee', loadout: 'Live: Melee with Mallet', reference: 'Golbin', killsPerHour: 90, baseKillsPerHour: 150,
     });
     const crush = (owned: boolean): CombatRates => ({
@@ -109,5 +141,63 @@ describe('combat task times', () => {
     expect(combatTaskTime(crush(true), 'CombatSingleHitDamage', { MinDamage: 200, Conditions: [level(1, 19)] }, 1)!.note).toBe('Golbin, Live: Melee with Mallet, Crush');
     expect(combatTaskTime(rates, 'CombatSingleHitDamage', { MinDamage: 200, Conditions: [level(1, 19)] }, 1)!.blocked)
       .toBe('your hardest hits reach about 100; it needs 200');
+  });
+
+  it('times prayer-cost tasks with prayers you can switch to, and names the Prayer level for costs out of reach', () => {
+    const prayer = (min: number) => ({ Type: 'MelvorBase:TotalPrayerCostActive', Data: { Component: { Component: 'Prayer' }, MinBaseTotalCost: min } });
+    const swap: LoadoutSuggestion = {
+      kind: 'prayers', need: '11', style: 'Melee', item: null, name: 'Guidance + Battleharden', owned: true, how: 'Prayers you can use now', hours: 0,
+      base: 'Live: Melee', loadout: 'Live: Melee with Guidance + Battleharden', reference: 'Golbin', killsPerHour: 140, baseKillsPerHour: 150,
+    };
+    const prayers: CombatRates = {
+      ...rates,
+      fights: [...rates.fights, fight(0, swap.loadout, 'Melee', 'Slash', { prayerCost: 11, evadesPerHour: 200, suggested: true })],
+      suggestions: [swap],
+      prayerReach: 11,
+      prayerTargets: [{ cost: 14, level: 65, prayers: ['Chivalry', 'Deadeye'] }, { cost: 30, level: null, prayers: [] }],
+    };
+    expect(combatTaskTime(prayers, 'CombatEvadeAttacks', { Conditions: [level(1, 19), prayer(10)] }, 100)).toEqual({
+      seconds: 1800, blocked: null, note: 'Golbin, Live: Melee with Guidance + Battleharden, Slash',
+    });
+    expect(combatTaskTime(prayers, 'CombatEvadeAttacks', { Conditions: [level(1, 19), prayer(14)] }, 100)!.blocked)
+      .toBe('needs prayers costing 14 or more in all; the most yours reach together is 11. Prayer level 65 opens Chivalry + Deadeye');
+    expect(combatTaskTime(prayers, 'CombatEvadeAttacks', { Conditions: [prayer(30)] }, 100)!.blocked)
+      .toBe('needs prayers costing 30 or more in all; the most yours reach together is 11, and no Prayer level alone opens more');
+  });
+
+  it('times lifesteal tasks from HP stolen, with a suggested item when no loadout has lifesteal', () => {
+    const steal = { Conditions: [level(1, 19)] };
+    expect(combatTaskTime(rates, 'CombatStealHitpoints', steal, 500)!.blocked).toBe('none of your loadouts has lifesteal, and no item you can get now gives any');
+    const cloak: LoadoutSuggestion = {
+      kind: 'lifesteal', need: '0.02', style: 'Melee', item: 'MelvorBase:DireWolfCloak', name: 'Dire Wolf Cloak', owned: false, how: 'Drops from Dire Wolf (1 in 246)',
+      hours: 1.5, base: 'Live: Melee', loadout: 'Live: Melee with Dire Wolf Cloak', reference: 'Golbin', killsPerHour: 150, baseKillsPerHour: 150, perHour: 250,
+    };
+    const withCloak: CombatRates = { ...rates, fights: [...rates.fights, fight(0, cloak.loadout, 'Melee', 'Slash', { stealPerHour: 250, suggested: true })], suggestions: [cloak] };
+    expect(combatTaskTime(withCloak, 'CombatStealHitpoints', steal, 500)).toEqual({
+      seconds: 7200, blocked: 'get a Dire Wolf Cloak first: drops from Dire Wolf (1 in 246)', note: 'Golbin, Live: Melee with Dire Wolf Cloak, Slash',
+    });
+  });
+
+  it('times effect tasks from simulated fights, preferring your own loadouts, and says when none applies the effect', () => {
+    const stun = { Effect: 'MelvorBase:Stun', Conditions: [style('Player', 'Melee')] };
+    const bleed = { CombatEffect: 'MelvorBase:Bleed', Conditions: [level(1, 19)] };
+    expect(combatTaskTime(rates, 'CombatApplyEffect', stun, 80)!.blocked).toBe('none of your loadouts applies Stun, and no item you can get now does');
+    expect(combatTaskTime(rates, 'CombatDamageDealtByEffect', bleed, 80)!.blocked).toBe('none of your loadouts deals Bleed damage, and no item you can get now does');
+    const mantis: LoadoutSuggestion = {
+      kind: 'effect', need: 'Bleed', style: 'Melee', item: 'MelvorBase:MantisDefender', name: 'Mantis Defender', owned: true, how: 'In your bank', hours: 0,
+      base: 'Live: Melee', loadout: 'Live: Melee with Mantis Defender', reference: 'Golbin', killsPerHour: 140, baseKillsPerHour: 150, perHour: 900, measure: 'damage',
+    };
+    const effects: CombatRates = {
+      ...rates,
+      fights: [
+        ...rates.fights.map((entry) => (entry.loadout === 'Live: Melee' && entry.stance === 'Slash' && entry.enemy === 0 ? { ...entry, effects: { Stun: { applied: 40, damage: 0 } } } : entry)),
+        fight(0, 'Magic', 'Magic', 'Offensive', { effects: { Stun: { applied: 400, damage: 0 } } }),
+        fight(0, mantis.loadout, 'Melee', 'Stab', { suggested: true, effects: { Stun: { applied: 90, damage: 0 }, Bleed: { applied: 60, damage: 900 } } }),
+      ],
+      suggestions: [mantis],
+    };
+    // The Magic loadout stuns more, but the task asks for Melee; your own Melee loadout beats the suggested item.
+    expect(combatTaskTime(effects, 'CombatApplyEffect', stun, 80)).toEqual({ seconds: 7200, blocked: null, note: 'Golbin, Live: Melee, Slash' });
+    expect(combatTaskTime(effects, 'CombatDamageDealtByEffect', bleed, 900)).toEqual({ seconds: 3600, blocked: null, note: 'Golbin, Live: Melee with Mantis Defender, Stab' });
   });
 });

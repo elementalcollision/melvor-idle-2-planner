@@ -51,6 +51,13 @@ export interface SimSummary {
   xpPerHour: Record<string, number>;
   /** Items used per hour: food, potions, ammo, runes, lantern charges… */
   usedPerHour: Record<string, number>;
+  /** Effects you put on the enemy per hour (stuns, bleeds, poisons…), by effect, and the damage those that hurt deal. */
+  appliedPerHour: Record<string, number>;
+  effectDamagePerHour: Record<string, number>;
+  /** Your damage an enemy's ward soaked up, per hour. */
+  wardNegatedPerHour: number;
+  /** Hitpoints you healed by lifesteal, per hour: at least 1 for each time you deal damage, up to what you had lost. */
+  stolenPerHour: number;
   slayerCoinsPerHour: number;
   dropsPerHour: Record<string, number>;
   gpPerHour: number;
@@ -73,7 +80,8 @@ function rng(seed: number) {
 }
 
 interface TimedEffect { def: EffectDef; turns: number; stacks: number; attacks: number }
-interface Dot { def: EffectDef; nextAt: number; left: number; perProc: number; stacks: number }
+/** Damage over time: `perProc` is each stack's damage before the target's defences, which apply on every tick. */
+interface Dot { def: EffectDef; nextAt: number; left: number; perProc: number; stacks: number; source: Fighter }
 
 class Fighter {
   stats!: Derived;
@@ -139,6 +147,10 @@ class Tally {
   slayerCoins = 0;
   xp: Record<string, number> = {};
   used: Record<string, number> = {};
+  applied: Record<string, number> = {};
+  effectDamage: Record<string, number> = {};
+  wardNegated = 0;
+  stolen = 0;
   drops: Drops = emptyDrops();
   unsimulated = new Set<string>();
   timedOut = false;
@@ -268,7 +280,12 @@ export class Simulation {
       }
       if (dotOwner && dotTime <= Math.min(player.next, enemy.next)) {
         const dot = dotOwner.dots.get(dotId)!;
-        this.damage(dotOwner, dot.perProc * dot.stacks, t, dot.def.name);
+        // Each tick goes through the target's defences, and does nothing while its ward is up.
+        if (dotOwner.ward <= 0) {
+          const dealt = this.damage(dotOwner, this.reduce(dot.perProc * dot.stacks, dot.source, dotOwner, false, dotId), t, dot.def.name);
+          if (dotOwner === enemy) this.tally.effectDamage[dotId] = (this.tally.effectDamage[dotId] ?? 0) + dealt;
+          this.lifesteal(dot.source, dotOwner, dealt);
+        }
         dot.nextAt += dot.def.procInterval;
         if (--dot.left <= 0) dotOwner.dots.delete(dotId);
         continue;
@@ -392,10 +409,28 @@ export class Simulation {
       ? d.damageTaken + damageTakenFromAttacks(attacker.base, d)
       : d.damageTaken + d.totals.get('CombatEffect', 'PercentDamageTaken') + (effect ? d.totals.get('CombatEffect', 'PercentDamageTaken', { effect }) : 0);
     let value = raw * (1 + taken) * (1 - resistance(a, d));
-    if (fromAttack && d.maxWard > 0) value *= 1 - defender.ward / d.maxWard;
+    if (fromAttack && d.maxWard > 0) {
+      // A ward soaks up the share of an attack that is still left of it.
+      const warded = value * (1 - defender.ward / d.maxWard);
+      if (attacker.isPlayer) this.tally.wardNegated += Math.trunc(value - warded);
+      value = warded;
+    }
     const armour = defender.armourBroken ? 0 : d.armour;
-    if (fromAttack && d.armour > 0 && value >= d.armour) defender.armourBroken = true;
-    return Math.trunc(Math.max(1, value - armour));
+    const modified = Math.trunc(Math.max(1, value - armour));
+    // Armour breaks once an attack gets through it with at least the armour's own value left over.
+    if (fromAttack && d.armour > 0 && modified >= d.armour) defender.armourBroken = true;
+    return modified;
+  }
+
+  /** Lifesteal heals a share of every point of damage dealt, at least 1, up to the hitpoints the attacker had lost. */
+  private lifesteal(source: Fighter, target: Fighter, dealt: number) {
+    if (dealt <= 0 || source === target || source.hp <= 0) return;
+    const stats = source.refresh();
+    if (!(stats.lifesteal > 0)) return;
+    const healed = Math.min(Math.max(1, Math.floor(dealt * stats.lifesteal)), stats.maxHp - source.hp);
+    if (healed <= 0) return;
+    source.hp += healed;
+    if (source.isPlayer) this.tally.stolen += healed;
   }
 
   private hit(self: Fighter, other: Fighter, attack: AttackDef, parts: DamagePart[], t: number, firstOfAttack: boolean): boolean {
@@ -419,7 +454,7 @@ export class Simulation {
       const dealt = this.damage(other, amount, t, attack.id === 'Normal' ? self.base.name : `${self.base.name}: ${attack.name}`);
       self.lastDealt = dealt;
       if (self.isPlayer) this.creditDamageXp(Math.min(dealt, before));
-      if (a.lifesteal > 0 && dealt > 0) self.hp = Math.min(a.maxHp, self.hp + Math.floor(dealt * a.lifesteal));
+      this.lifesteal(self, other, dealt);
       if (d.reflect > 0 && dealt > 0) this.damage(self, Math.max(1, Math.floor(dealt * d.reflect)), t, 'Reflected damage');
       if (other.ward > 0) other.ward = Math.max(0, other.ward - (this.random() < a.doubleWard ? 2 : 1));
     }
@@ -568,64 +603,85 @@ export class Simulation {
       this.tally.unsimulated.add(`effect ${short(application.effect)}`);
       return;
     }
+    // No harmful effect lands on a target whose ward is still up, or on one immune to the attacker.
+    if (!def.positive && target.ward > 0) return;
+    if (target !== owner && isImmune(owner.base, target.refresh())) return;
     const totals = target.refresh().totals;
     const avoid = totals.get('CombatEffect', 'AvoidanceChance') + totals.get('CombatEffect', 'AvoidanceChance', { effect: def.id });
     if (avoid > 0 && this.random() < avoid) return;
     const config = application.config;
+    // Counts the effects you put on the enemy, for tasks that ask for them.
+    const landed = () => { if (owner.isPlayer && target !== owner) this.tally.applied[def.id] = (this.tally.applied[def.id] ?? 0) + 1; };
     switch (def.kind) {
       case 'Stun': {
         if (target.stun) return;
         target.stun = { def, turns: config.turns ?? def.turns };
         target.dirty = true;
         target.next = t + target.refresh().interval;
+        landed();
         return;
       }
+      // Applying one of these again while it is active does nothing: it neither refreshes nor counts.
       case 'TurnCounting':
       case 'EndOfTurnHealing': {
+        if (target.timed.has(def.id)) return;
         target.timed.set(def.id, { def, turns: config.turns ?? def.turns, stacks: 1, attacks: 0 });
         target.dirty = true;
+        landed();
         return;
       }
       case 'RandomMagnitude': {
+        if (target.timed.has(def.id)) return;
         const low = config.minStacks ?? def.minStacks;
         const high = Math.max(low, config.maxStacks ?? def.maxStacks);
         target.timed.set(def.id, { def, turns: config.turns ?? def.turns, stacks: low + Math.floor(this.random() * (high - low + 1)), attacks: 0 });
         target.dirty = true;
+        landed();
         return;
       }
       case 'Stacking':
       case 'AttackCharging': {
         const current = target.timed.get(def.id);
+        if (current && current.stacks >= (def.maxStacks || Infinity)) return;
         const stacks = Math.min(def.maxStacks || Infinity, (current?.stacks ?? 0) + (config.stacks ?? def.stacksToAdd));
         target.timed.set(def.id, { def, turns: Infinity, stacks, attacks: 0 });
         target.dirty = true;
+        landed();
         return;
       }
       case 'AttackCounting': {
+        if (target.timed.has(def.id)) return;
         target.timed.set(def.id, { def, turns: Infinity, stacks: 1, attacks: config.attacks ?? def.attacks });
         target.dirty = true;
+        landed();
         return;
       }
       case 'DamageOverTime':
       case 'Bleed': {
         const existing = target.dots.get(def.id);
         const add = config.stacks ?? def.stacksToAdd;
+        // Again while active, it only adds stacks up to the most it can have; its ticks carry on as they were.
         if (existing) {
-          existing.stacks = Math.min(def.maxStacks || 1, existing.stacks + add);
-          existing.left = def.procCount;
+          const most = def.maxStacks || 1;
+          if (existing.stacks >= most) return;
+          existing.stacks = Math.min(most, existing.stacks + add);
+          landed();
           return;
         }
         const raw = def.kind === 'Bleed'
           ? Math.max(1, Math.trunc(owner.lastDealt * def.percentDealt))
           : def.damage ? Math.max(1, this.rollPart(def.damage, owner, target)) : 0;
         if (raw <= 0) return;
-        const perProc = def.kind === 'Bleed' ? raw : this.reduce(raw, owner, target, false, def.id);
-        target.dots.set(def.id, { def, nextAt: t + def.procInterval, left: def.procCount, perProc, stacks: Math.min(def.maxStacks || 1, add) });
+        target.dots.set(def.id, { def, nextAt: t + def.procInterval, left: def.procCount, perProc: raw, stacks: Math.min(def.maxStacks || 1, add), source: owner });
+        landed();
         return;
       }
       case 'EndOfTurnDamage': {
         if (!def.damage) return;
-        this.damage(target, this.reduce(Math.max(1, this.rollPart(def.damage, owner, target)), owner, target, false, def.id), t, def.name);
+        const dealt = this.damage(target, this.reduce(Math.max(1, this.rollPart(def.damage, owner, target)), owner, target, false, def.id), t, def.name);
+        this.lifesteal(owner, target, dealt);
+        landed();
+        if (owner.isPlayer && target !== owner) this.tally.effectDamage[def.id] = (this.tally.effectDamage[def.id] ?? 0) + dealt;
         return;
       }
       default:
@@ -642,6 +698,8 @@ export class Simulation {
     const biggest = biggestHits(this.context, this.setup, this.encounter);
     const xpPerHour = Object.fromEntries(Object.entries(tally.xp).map(([skill, xp]) => [skill, perHour(xp)]));
     const usedPerHour = Object.fromEntries(Object.entries(tally.used).map(([item, count]) => [item, perHour(count)]));
+    const appliedPerHour = Object.fromEntries(Object.entries(tally.applied).map(([effect, count]) => [effect, perHour(count)]));
+    const effectDamagePerHour = Object.fromEntries(Object.entries(tally.effectDamage).map(([effect, damage]) => [effect, perHour(damage)]));
     const dropsPerHour: Record<string, number> = {};
     for (const [item, quantity] of tally.drops.items) dropsPerHour[item] = perHour(quantity);
     const data = this.context.data;
@@ -673,6 +731,10 @@ export class Simulation {
       prayerPointsPerHour: perHour(tally.prayerPoints),
       xpPerHour,
       usedPerHour,
+      appliedPerHour,
+      effectDamagePerHour,
+      wardNegatedPerHour: perHour(tally.wardNegated),
+      stolenPerHour: perHour(tally.stolen),
       slayerCoinsPerHour: perHour(tally.slayerCoins),
       dropsPerHour,
       gpPerHour: dropsGp - usedGp,
