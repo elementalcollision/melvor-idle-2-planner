@@ -144,15 +144,37 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
       expect(entry.killMs).toBeGreaterThan(0);
     }
     // A weapon is suggested only for a stance none of the loadouts has, goes into the loadout of its style, and
-    // is one you could use now.
-    for (const weapon of rates.suggestions) {
-      expect(rates.loadouts.some((loadout) => loadout.stances.includes(weapon.stance))).toBe(false);
-      expect(rates.loadouts.find((loadout) => loadout.title === weapon.base)?.style).toBe(weapon.style);
-      const item = session.data.equipment.get(weapon.item)!;
-      expect(session.data.weaponTypes.get(item.weapon!.type)).toContain(weapon.stance);
-      expect(Object.entries(item.requirements.levels).every(([skill, need]) => (session.profile.levels[skill] ?? 1) >= need)).toBe(true);
-      expect(rates.fights.some((entry) => entry.suggested && entry.loadout === weapon.loadout && entry.stance === weapon.stance)).toBe(true);
+    // is one you could use now. Prayers are suggested only for a cost no loadout reaches, from prayers you can
+    // use, in the slots you have; a lifesteal item only when no loadout steals HP.
+    for (const change of rates.suggestions) {
+      expect(rates.fights.some((entry) => entry.suggested && entry.loadout === change.loadout), `${change.loadout} is fought`).toBe(true);
+      expect(rates.loadouts.find((loadout) => loadout.title === change.base)?.style).toBe(change.style);
+      if (change.kind === 'stance') {
+        expect(rates.loadouts.some((loadout) => loadout.stances.includes(change.need))).toBe(false);
+        const item = session.data.equipment.get(change.item!)!;
+        expect(session.data.weaponTypes.get(item.weapon!.type)).toContain(change.need);
+        expect(Object.entries(item.requirements.levels).every(([skill, need]) => (session.profile.levels[skill] ?? 1) >= need)).toBe(true);
+        expect(rates.fights.some((entry) => entry.suggested && entry.loadout === change.loadout && entry.stance === change.need)).toBe(true);
+      } else if (change.kind === 'prayers') {
+        expect(Number(change.need)).toBeLessThanOrEqual(rates.prayerReach);
+        expect(rates.loadouts.every((loadout) => loadout.prayerCost < Number(change.need))).toBe(true);
+        expect(rates.fights.find((entry) => entry.loadout === change.loadout)?.prayerCost).toBe(Number(change.need));
+      } else if (change.kind === 'lifesteal') {
+        expect(rates.fights.some((entry) => !entry.suggested && entry.stealPerHour > 0)).toBe(false);
+        expect(Number(change.need)).toBeGreaterThan(0);
+        expect(change.perHour).toBeGreaterThan(0);
+      } else {
+        // An item for an effect none of your loadouts of that style puts on enemies: its fights were simulated.
+        const effect = [...session.data.effects.values()].find((def) => def.name === change.need)!.id;
+        expect(change.perHour).toBeGreaterThan(0);
+        expect(rates.fights.some((entry) => entry.loadout === change.loadout && (entry.effects?.[effect]?.[change.measure!] ?? 0) > 0)).toBe(true);
+      }
     }
+    // Effect counts come from simulated fights, and only appear on fights of loadouts that can apply the effect.
+    for (const entry of rates.fights.filter((fight) => fight.effects)) {
+      for (const counts of Object.values(entry.effects!)) expect(counts.applied >= 0 && counts.damage >= 0).toBe(true);
+    }
+    for (const target of rates.prayerTargets) expect(target.cost).toBeGreaterThan(rates.prayerReach);
     // The rates cross to the page as plain data.
     expect(structuredClone(rates)).toEqual(rates);
     const all = collectBonuses(session.context);

@@ -2,7 +2,7 @@ import { Award, ChevronDown } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CancelledError } from '../combat/protocol';
 import { bonusesFor, collectBonuses } from '../gamedata/bonuses';
-import type { CombatRates } from '../gamedata/combat-tasks';
+import type { CombatRates, LoadoutSuggestion } from '../gamedata/combat-tasks';
 import { guildSkills, type GuildTask } from '../gamedata/mastery-guild';
 import { describeBonuses } from '../gamedata/modifiers';
 import { ProgressContext, shortId } from '../gamedata/requirements';
@@ -44,6 +44,33 @@ function TaskRow({ task, estimate }: { task: GuildTask; estimate?: TaskEstimate 
   </li>;
 }
 
+const perHour = (value: number) => Math.round(value).toLocaleString();
+
+function changeLabel(change: LoadoutSuggestion): string {
+  if (change.kind === 'prayers') return `Prayers costing ${change.need}`;
+  if (change.kind === 'lifesteal') return `${Math.round(Number(change.need) * 100)}% lifesteal`;
+  return change.need;
+}
+
+/** What a loadout change does on the enemy it was compared on, and which tasks are timed with it. */
+function changeDetail(change: LoadoutSuggestion): string {
+  const kills = `kills ${change.reference} ${perHour(change.killsPerHour)} times an hour`;
+  if (change.kind === 'stance') {
+    return `In ${change.base} it ${kills} (${perHour(change.baseKillsPerHour)} with the loadout as it is). Tasks that ask for ${change.need} are timed with it.`;
+  }
+  if (change.kind === 'prayers') {
+    return `In ${change.base} it ${kills} (${perHour(change.baseKillsPerHour)} with your own prayers). `
+      + `Tasks that ask for prayers costing up to ${change.need} in all are timed with these.`;
+  }
+  if (change.kind === 'lifesteal') {
+    return `In ${change.base} it steals about ${perHour(change.perHour ?? 0)} HP an hour from ${change.reference}, counting only HP you had lost. `
+      + 'Tasks to steal HP are timed with it.';
+  }
+  const amount = change.measure === 'damage' ? `deals about ${perHour(change.perHour ?? 0)} ${change.need} damage an hour to`
+    : `applies ${change.need} about ${perHour(change.perHour ?? 0)} times an hour to`;
+  return `In ${change.base} it ${amount} ${change.reference}. Tasks that ask for ${change.need} are timed with it.`;
+}
+
 function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, onOpenSettings }: MasteryGuildViewProps) {
   const context = useMemo(() => (save && gameData ? new ProgressContext(save, gameData.data) : null), [save, gameData]);
   const skills = useMemo(() => (context ? guildSkills(context) : []), [context]);
@@ -80,9 +107,9 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
     return new Map((plan?.tasks ?? []).map((task) => [task.id, task]));
   }, [context, selected, bonuses, combatRates]);
   const combatGuild = !!selected && COMBAT_GUILDS.has(shortId(selected));
-  // Weapons suggested for stances your loadouts lack, where this guild's tasks were timed with them.
-  const weapons = useMemo(() => (combatRates?.suggestions ?? [])
-    .filter((weapon) => [...estimates.values()].some((task) => task.note?.includes(weapon.loadout))), [combatRates, estimates]);
+  // Changes to your loadouts (a weapon, prayers, a lifesteal item) that this guild's tasks were timed with.
+  const changes = useMemo(() => (combatRates?.suggestions ?? [])
+    .filter((change) => [...estimates.values()].some((task) => task.note?.includes(change.loadout))), [combatRates, estimates]);
   const rankBonuses = useMemo(() => {
     if (!context || !guild || !gameData) return new Map<string, string[]>();
     const bonuses = new Map<string, string[]>();
@@ -167,15 +194,14 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
             {(['open', 'all', 'done'] as TaskFilter[]).map((value) => <button key={value} type="button" className={filter === value ? 'selected' : ''}
               aria-pressed={filter === value} onClick={() => setFilter(value)}>{value === 'open' ? 'Not done' : value === 'all' ? 'All' : 'Done'}</button>)}
           </div>
-          {weapons.length > 0 && <div className="guild-weapons">
-            <h3>Weapons for stances your loadouts lack</h3>
+          {changes.length > 0 && <div className="guild-weapons">
+            <h3>Loadout changes these times use</h3>
             <ul>
-              {weapons.map((weapon) => <li key={weapon.stance}>
-                <span><strong>{weapon.stance}</strong> {weapon.name}</span>
-                <span className={weapon.owned ? 'good' : 'warn'}>{weapon.owned ? 'In your bank'
-                  : `${weapon.how}${weapon.hours > 0 ? `, about ${formatHours(weapon.hours * 3_600_000)}` : ''}`}</span>
-                <small>In {weapon.base} it kills {weapon.reference} {Math.round(weapon.killsPerHour).toLocaleString()} times an hour
-                  ({Math.round(weapon.baseKillsPerHour).toLocaleString()} with the loadout as it is). Tasks that ask for {weapon.stance} are timed with it.</small>
+              {changes.map((change) => <li key={`${change.kind}:${change.need}:${change.base}`}>
+                <span><strong>{changeLabel(change)}</strong> {change.name}</span>
+                <span className={change.owned ? 'good' : 'warn'}>{change.owned ? change.how
+                  : `${change.how}${change.hours > 0 ? `, about ${formatHours(change.hours * 3_600_000)}` : ''}`}</span>
+                <small>{changeDetail(change)}</small>
               </li>)}
             </ul>
           </div>}
@@ -187,7 +213,8 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
           </div>)}
           {combatGuild && <p className="adv-note">{combatPending ? 'Timing these tasks with your loadouts…'
             : 'Combat times use your live loadout and each saved one, in every stance their weapons allow, against every enemy the task accepts. '
-              + 'Warnings mark fights the simulator does not call safe, and bosses are counted over dungeon runs. Effects, ward and lifesteal tasks are not timed.'}</p>}
+              + 'Warnings mark fights the simulator does not call safe, and bosses are counted over dungeon runs. Lifesteal counts only HP you had lost. '
+              + 'Stun and bleed tasks are timed by simulating the likeliest quickest fights. Ward tasks are not timed.'}</p>}
         </section>
       </>}
       {overview.length > 0 && <details className="settings-section unlock-done">

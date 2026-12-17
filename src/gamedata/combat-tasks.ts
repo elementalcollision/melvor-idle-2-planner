@@ -41,31 +41,61 @@ export interface FightRate {
   prayerPerHour: number;
   /** Healing from auto-eat, which matches the damage taken while there is food. */
   healPerHour: number;
+  /**
+   * Hitpoints healed by lifesteal: its share of the damage dealt, but no more than the damage taken, since it
+   * cannot heal past full health.
+   */
+  stealPerHour: number;
   /** Landed normal hits, and the damage range one deals, for big-hit tasks. */
   landedPerHour: number;
   hit: { low: number; high: number; multiplier: number; crit: number; critMultiplier: number };
   xpPerHour: Record<string, number>;
-  /** With a weapon suggested for a stance none of your loadouts has, rather than one of your own loadouts. */
+  /** With one of `CombatRates.suggestions` made to a loadout, rather than one of your own loadouts as it is. */
   suggested?: boolean;
+  /**
+   * Effects put on the enemy, by effect, per hour: how often and the damage they deal. Only on fights that were
+   * simulated for effect tasks: for loadouts that apply one, the likeliest quickest in each enemy level range.
+   */
+  effects?: Record<string, { applied: number; damage: number }>;
 }
 
-/** The weapon to get for a stance none of your loadouts can use, and the loadout it makes. */
-export interface WeaponSuggestion {
-  stance: string;
+/**
+ * A change to one of your loadouts for tasks none of them can do as they are: a weapon for a stance they lack,
+ * prayers that add up to a cost theirs fall short of, or an item that gives lifesteal or puts an effect on enemies.
+ */
+export interface LoadoutSuggestion {
+  kind: 'stance' | 'prayers' | 'lifesteal' | 'effect';
+  /**
+   * The stance it opens, the prayers' total cost, the lifesteal it gives (a fraction of damage dealt), or the
+   * effect it puts on enemies.
+   */
+  need: string;
   style: string;
-  item: string;
+  /** The weapon or item to put in; null for prayers. */
+  item: string | null;
+  /** The weapon, the item, or the prayers joined with " + ". */
   name: string;
   owned: boolean;
   /** How to get it (the bank, a shop, a recipe, a drop), and roughly how long; 0 when owned. */
   how: string;
   hours: number;
-  /** Your loadout of that style it goes into, and the title its fights carry with the weapon in. */
+  /** Your loadout it goes into, and the title its fights carry with the change made. */
   base: string;
   loadout: string;
-  /** The enemy weapons were compared on, and kills per hour there with it and with your own loadout. */
+  /** The enemy changes were compared on, and kills per hour there with the change and without it. */
   reference: string;
   killsPerHour: number;
   baseKillsPerHour: number;
+  /** On the reference enemy, per hour: hitpoints stolen, or the effect's applications or damage (see `measure`). */
+  perHour?: number;
+  measure?: 'applied' | 'damage';
+}
+
+/** A prayer cost tasks ask for that no prayers you can use add up to, and the Prayer level that opens a set that does. */
+export interface PrayerCostTarget {
+  cost: number;
+  level: number | null;
+  prayers: string[];
 }
 
 export interface CombatRates {
@@ -75,7 +105,10 @@ export interface CombatRates {
   loadouts: { title: string; style: string; stances: string[]; prayerCost: number }[];
   /** Weapon types that fight in each stance. */
   stanceWeapons: Record<string, string[]>;
-  suggestions: WeaponSuggestion[];
+  suggestions: LoadoutSuggestion[];
+  /** The highest total cost the prayers you can use reach in your prayer slots. */
+  prayerReach: number;
+  prayerTargets: PrayerCostTarget[];
 }
 
 export interface CombatTaskTime {
@@ -90,6 +123,9 @@ const COUNT_GOALS: Record<string, (fight: FightRate, data: Record<string, unknow
   CombatEvadeAttacks: (fight) => fight.evadesPerHour,
   SpendPrayerCurrency: (fight) => fight.prayerPerHour,
   CombatHealFromAutoEat: (fight) => fight.healPerHour,
+  CombatStealHitpoints: (fight) => fight.stealPerHour,
+  CombatApplyEffect: (fight, data) => fight.effects?.[shortId(data.Effect)]?.applied ?? 0,
+  CombatDamageDealtByEffect: (fight, data) => fight.effects?.[shortId(data.CombatEffect)]?.damage ?? 0,
   CombatSingleHitDamage: (fight, data) => fight.landedPerHour * chanceAtLeast(fight.hit, num(data.MinDamage)),
 };
 
@@ -179,8 +215,8 @@ export function combatTaskTime(rates: CombatRates, type: string, data: Record<st
   const rank = (fight: FightRate) => (rates.enemies[fight.enemy].unlocked ? 2 : 0) + (fight.safe ? 1 : 0);
   const blockedBy = (fight: FightRate) => {
     const facts = rates.enemies[fight.enemy];
-    const weapon = fight.suggested ? rates.suggestions.find((entry) => entry.loadout === fight.loadout) : undefined;
-    if (weapon && !weapon.owned) return `get a ${weapon.name} first: ${lowerFirst(weapon.how)}`;
+    const change = fight.suggested ? rates.suggestions.find((entry) => entry.loadout === fight.loadout) : undefined;
+    if (change && !change.owned) return `get a ${change.name} first: ${lowerFirst(change.how)}`;
     if (!facts.unlocked) return `${facts.where ?? facts.name} is locked`;
     return fight.safe ? null : 'not safe with your loadouts yet';
   };
@@ -216,6 +252,9 @@ export function combatTaskTime(rates: CombatRates, type: string, data: Record<st
       const hardest = Math.max(...fitting.map((fight) => fight.hit.high * fight.hit.multiplier * (fight.hit.crit > 0 ? fight.hit.critMultiplier : 1)));
       return { seconds: null, blocked: `your hardest hits reach about ${Math.floor(hardest).toLocaleString('en-US')}; it needs ${num(data.MinDamage).toLocaleString('en-US')}`, note: null };
     }
+    if (type === 'CombatStealHitpoints') return { seconds: null, blocked: 'none of your loadouts has lifesteal, and no item you can get now gives any', note: null };
+    if (type === 'CombatApplyEffect') return { seconds: null, blocked: `none of your loadouts applies ${shortId(data.Effect)}, and no item you can get now does`, note: null };
+    if (type === 'CombatDamageDealtByEffect') return { seconds: null, blocked: `none of your loadouts deals ${shortId(data.CombatEffect)} damage, and no item you can get now does`, note: null };
     const dungeon = fitting.every((fight) => !rates.enemies[fight.enemy].inArea);
     return { seconds: null, blocked: null, note: dungeon ? 'only fought in dungeons, which this does not count' : 'your loadouts do not get there' };
   }
@@ -236,7 +275,12 @@ function missing(rates: CombatRates, data: Record<string, unknown>, conditions: 
   const minCost = num(record(prayer?.Data).MinBaseTotalCost);
   if (prayer && !rates.loadouts.some((loadout) => loadout.prayerCost >= minCost)) {
     const most = Math.max(0, ...rates.loadouts.map((loadout) => loadout.prayerCost));
-    return { seconds: null, blocked: `needs prayers costing ${minCost} or more in all; your loadouts' come to ${most}`, note: null };
+    const blocked = `needs prayers costing ${minCost} or more in all; ${rates.prayerReach > most
+      ? `the most yours reach together is ${rates.prayerReach}` : `your loadouts' come to ${most}`}`;
+    const target = rates.prayerTargets.find((entry) => entry.cost === minCost);
+    if (!target) return { seconds: null, blocked, note: null };
+    return { seconds: null, blocked: target.level === null ? `${blocked}, and no Prayer level alone opens more`
+      : `${blocked}. Prayer level ${target.level} opens ${target.prayers.join(' + ')}`, note: null };
   }
   const problem = fitting.find((facts) => facts.problem)?.problem;
   return { seconds: null, blocked: problem ?? null, note: problem ? null : 'none of your loadouts can fight these enemies' };

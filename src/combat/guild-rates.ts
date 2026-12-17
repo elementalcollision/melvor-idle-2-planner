@@ -1,11 +1,13 @@
 // Fight rates for the Mastery Guild's combat tasks: every enemy, fought with each of the player's own loadouts in
 // each stance its weapon allows. Enemies only fought in dungeons are counted by dungeon runs. Unsafe fights are
-// kept, marked, so a task can show what it would take. For a stance none of the loadouts has, the best weapon
-// you own or can get is tried in the loadout of its style. Runs in the combat worker; gamedata/combat-tasks.ts
-// turns the rates into times.
+// kept, marked, so a task can show what it would take. Where tasks ask for something none of the loadouts has,
+// a change is tried: a weapon for a missing stance, prayers that reach a prayer cost, an item that gives
+// lifesteal or puts an effect on enemies. Effects are counted by simulating the fights likeliest to be quickest.
+// Runs in the combat worker; gamedata/combat-tasks.ts turns the rates into times.
 
-import type { CombatRates, EnemyFacts, FightRate, WeaponSuggestion } from '../gamedata/combat-tasks.ts';
-import type { AreaDef, CombatData, EnemyDef, EquipItem } from './data.ts';
+import type { CombatRates, EnemyFacts, FightRate, LoadoutSuggestion, PrayerCostTarget } from '../gamedata/combat-tasks.ts';
+import type { GameDataPackage } from '../gamedata/game-data.ts';
+import type { AreaDef, CombatData, EffectApplication, EnemyDef, EquipItem, PrayerDef } from './data.ts';
 import type { CombatSession } from './engine.ts';
 import { estimate, estimateKill } from './estimate.ts';
 import {
@@ -13,9 +15,12 @@ import {
   type BuiltFight, type Derived, type FightContext, type FighterBase, type Setup,
 } from './fighter.ts';
 import { ammoNeeded, cloneSetup, levelsMet, setupKey, totalStats } from './search.ts';
+import { simulate } from './simulate.ts';
 
 /** A weapon you would have to get counts as quick to get within this many hours. */
 const QUICK_HOURS = 8;
+/** Fight time simulated to count effects on one fight. */
+const EFFECT_SIM_MS = 10 * 60 * 1000;
 
 /** A fighter's combat level: its style's level ratios, rounded down (Hitpoints and Prayer do not count). */
 export function combatLevel(data: CombatData, enemy: EnemyDef): number {
@@ -161,6 +166,7 @@ export function guildRates(session: CombatSession): CombatRates {
       evadesPerHour: inArea ? Math.max(0, result.enemyTurnsPerHour * (theirs.attempts - theirs.landed)) : 0,
       prayerPerHour: inArea ? prayerPerHour : 0,
       healPerHour: inArea && setup.food ? result.damagePerHour : 0,
+      stealPerHour: inArea ? Math.min(p.lifesteal * killsPerHour * e.maxHp, result.damagePerHour) : 0,
       landedPerHour: inArea ? result.playerTurnsPerHour * mine.landed : 0,
       hit: hitSpread(built, p, e),
       xpPerHour: inArea ? result.xpPerHour : {},
@@ -179,51 +185,343 @@ export function guildRates(session: CombatSession): CombatRates {
     if (fought) enemies[index].problem = null;
   }
 
-  // Stances none of the loadouts has: the best weapon for each, put into the loadout of its style and timed the
-  // same way. Weapons are compared on the toughest open enemy that loadout already beats safely.
-  const suggestions: WeaponSuggestion[] = [];
+  // Changes to your loadouts for tasks none of them can do as they are. Each is compared on the toughest open
+  // enemy its loadout already beats safely, then every enemy is fought with it, the same way as above.
+  const suggestions: LoadoutSuggestion[] = [];
+  const levels = session.profile.levels;
+  const referenceFor = (title: string) => fights
+    .filter((entry) => !entry.suggested && entry.loadout === title && entry.safe && enemies[entry.enemy].inArea && enemies[entry.enemy].unlocked)
+    .sort((a, b) => enemies[b.enemy].level - enemies[a.enemy].level || b.killsPerHour - a.killsPerHour)[0];
+  const killsAt = (target: Target, setup: Setup) => {
+    const result = estimate(target.context, setup, { kind: 'enemy', enemy: target.enemy });
+    return result.safe && result.problems.length === 0 && result.killsPerHour > 0 ? result.killsPerHour : 0;
+  };
+  // Every loadout fought, in each stance, with the changes suggested below added as they are made.
+  const fought = [...setups];
+  const suggest = (suggestion: LoadoutSuggestion, setup: Setup) => {
+    suggestions.push(suggestion);
+    fought.push({ title: suggestion.loadout, setup });
+    for (const index of targets.keys()) {
+      const result = fight(index, suggestion.loadout, setup);
+      if (typeof result !== 'string') fights.push({ ...result, suggested: true });
+    }
+  };
+  /** How to get an item: null when it cannot be had now. */
+  const getting = (item: EquipItem) => {
+    if ((session.profile.owned[item.id] ?? 0) > 0) return { owned: true, hours: 0, how: 'In your bank' };
+    if (!levelsMet(item.requirements, levels) || !session.meetsOther(item.id, item.requirements)) return null;
+    const got = session.acquirer.get(item.id);
+    return got.hours === null ? null : { owned: false, hours: got.hours, how: got.how };
+  };
+
+  // Stances none of the loadouts has: the best weapon for each, put into the loadout of its style.
   for (const stance of data.stances.values()) {
     if (!stanceWeapons[stance.id] || loadouts.some((loadout) => loadout.stances.includes(stance.id))) continue;
     const baseIndex = loadouts.findIndex((loadout) => loadout.style === stance.style);
     if (baseIndex < 0) continue;
     const base = own[baseIndex];
-    const reference = fights.filter((entry) => entry.loadout === base.title && entry.safe && enemies[entry.enemy].inArea && enemies[entry.enemy].unlocked)
-      .sort((a, b) => enemies[b.enemy].level - enemies[a.enemy].level || b.killsPerHour - a.killsPerHour)[0];
+    const reference = referenceFor(base.title);
     if (!reference) continue;
     const target = targets[reference.enemy];
-    let best: { weapon: EquipItem; setup: Setup; value: number; owned: boolean; hours: number; how: string } | null = null;
-    const better = (candidate: NonNullable<typeof best>) => {
-      if (!best) return true;
-      // What you own beats what you would have to get; then quick to get beats slow; then the faster kills.
-      if (candidate.owned !== best.owned) return candidate.owned;
-      const quick = (entry: NonNullable<typeof best>) => entry.owned || entry.hours <= QUICK_HOURS;
-      if (quick(candidate) !== quick(best)) return quick(candidate);
-      return quick(candidate) ? candidate.value > best.value : candidate.hours < best.hours;
-    };
+    let best: Candidate<EquipItem> | null = null;
     for (const weapon of data.equipment.values()) {
       if (weapon.slot !== 'Weapon' || !(data.weaponTypes.get(weapon.weapon?.type ?? '') ?? []).includes(stance.id)) continue;
-      if (!levelsMet(weapon.requirements, session.profile.levels) || !session.meetsOther(weapon.id, weapon.requirements)) continue;
-      const owned = (session.profile.owned[weapon.id] ?? 0) > 0;
-      const got = owned ? null : session.acquirer.get(weapon.id);
-      if (got && got.hours === null) continue;
-      const setup = withWeapon(session, base.setup, weapon, stance.id);
-      if (!setup) continue;
-      const result = estimate(target.context, setup, { kind: 'enemy', enemy: target.enemy });
-      if (!result.safe || result.problems.length > 0 || !(result.killsPerHour > 0)) continue;
-      const candidate = { weapon, setup, value: result.killsPerHour, owned, hours: got?.hours ?? 0, how: got?.how ?? 'In your bank' };
-      if (better(candidate)) best = candidate;
+      if (!levelsMet(weapon.requirements, levels)) continue;
+      const how = getting(weapon);
+      const setup = how && withWeapon(session, base.setup, weapon, stance.id);
+      const value = setup ? killsAt(target, setup) : 0;
+      if (how && setup && value > 0) best = better({ choice: weapon, setup, value, ...how }, best);
     }
     if (!best) continue;
-    const title = `${base.title} with ${best.weapon.name}`;
-    suggestions.push({
-      stance: stance.id, style: stance.style, item: best.weapon.id, name: best.weapon.name, owned: best.owned, how: best.how,
-      hours: best.owned ? 0 : best.hours, base: base.title, loadout: title, reference: enemies[reference.enemy].name,
+    suggest({
+      kind: 'stance', need: stance.id, style: stance.style, item: best.choice.id, name: best.choice.name, owned: best.owned, how: best.how,
+      hours: best.hours, base: base.title, loadout: `${base.title} with ${best.choice.name}`, reference: enemies[reference.enemy].name,
       killsPerHour: best.value, baseKillsPerHour: reference.killsPerHour,
-    });
-    for (const index of targets.keys()) {
-      const result = fight(index, title, best.setup);
-      if (typeof result !== 'string') fights.push({ ...result, suggested: true });
+    }, best.setup);
+  }
+
+  // Prayer costs tasks ask for that your loadouts' prayers fall short of: the prayers you can use that reach each,
+  // put into every loadout and chosen by kills. A cost no set of them reaches gets the Prayer level that opens one.
+  const prayerPool = [...data.prayers.values()].filter((prayer) => prayer.slotType === 'CombatPrayer'
+    && levelsMet(prayer.requirements, levels) && session.meetsOther(prayer.id, prayer.requirements));
+  const prayerSlots = combatPrayerSlots(data, levels);
+  const prayerReach = mostCost(prayerPool, prayerSlots);
+  const prayerTargets: PrayerCostTarget[] = [];
+  for (const cost of taskPrayerCosts(session.gameData)) {
+    if (loadouts.some((loadout) => loadout.prayerCost >= cost)) continue;
+    if (cost > prayerReach) {
+      prayerTargets.push({ cost, ...(prayerLevelFor(data, levels, cost) ?? { level: null, prayers: [] }) });
+      continue;
+    }
+    for (const { title, setup } of own) {
+      if (suggestions.some((entry) => entry.kind === 'prayers' && entry.base === title && Number(entry.need) >= cost)) continue;
+      const reference = referenceFor(title);
+      if (!reference) continue;
+      const target = targets[reference.enemy];
+      let best: (Candidate<PrayerDef[]> & { cost: number }) | null = null;
+      for (const set of prayerSets(prayerPool, prayerSlots, cost)) {
+        const next = { ...cloneSetup(setup), prayers: set.map((prayer) => prayer.id) };
+        const value = killsAt(target, next);
+        const total = set.reduce((sum, prayer) => sum + prayer.cost, 0);
+        // The faster kills; between equals, the cheaper prayers.
+        if (value > 0 && (!best || value > best.value || (value === best.value && total < best.cost))) {
+          best = { choice: set, setup: next, value, owned: true, hours: 0, how: 'Prayers you can use now', cost: total };
+        }
+      }
+      if (!best) continue;
+      const name = best.choice.map((prayer) => prayer.name).join(' + ');
+      suggest({
+        kind: 'prayers', need: String(best.cost), style: resolveStance(data, setup).stance.style, item: null, name, owned: true, how: best.how,
+        hours: 0, base: title, loadout: `${title} with ${name}`, reference: enemies[reference.enemy].name,
+        killsPerHour: best.value, baseKillsPerHour: killsAt(target, setup),
+      }, best.setup);
     }
   }
-  return { enemies, fights, loadouts, stanceWeapons, suggestions };
+
+  // Lifesteal: when none of your loadouts has any, the item that steals the most, in whichever loadout it suits.
+  if (!fights.some((entry) => entry.stealPerHour > 0)) {
+    let best: (Candidate<EquipItem> & { base: string; reference: number; share: number }) | null = null;
+    for (const { title, setup } of own) {
+      const reference = referenceFor(title);
+      if (!reference) continue;
+      for (const item of data.equipment.values()) {
+        if (item.slot === 'Weapon' || !givesLifesteal(item) || !levelsMet(item.requirements, levels)) continue;
+        const how = getting(item);
+        if (!how) continue;
+        for (const next of placements(session, setup, item)) {
+          const result = fight(reference.enemy, title, next);
+          if (typeof result === 'string' || !result.safe || !(result.stealPerHour > 0)) continue;
+          const share = derive(buildFight(targets[reference.enemy].context, next, targets[reference.enemy].enemy).player, data).lifesteal;
+          best = better({ choice: item, setup: next, value: result.stealPerHour, ...how, base: title, reference: reference.enemy, share }, best);
+        }
+      }
+    }
+    if (best) {
+      suggest({
+        kind: 'lifesteal', need: String(best.share), style: resolveStance(data, best.setup).stance.style, item: best.choice.id, name: best.choice.name,
+        owned: best.owned, how: best.how, hours: best.hours, base: best.base, loadout: `${best.base} with ${best.choice.name}`,
+        reference: enemies[best.reference].name, killsPerHour: killsAt(targets[best.reference], best.setup),
+        baseKillsPerHour: killsAt(targets[best.reference], own.find((entry) => entry.title === best!.base)!.setup), perHour: best.value,
+      }, best.setup);
+    }
+  }
+
+  // Effects: tasks count the stuns you land or the bleed damage you deal, which the estimate leaves out. Where no
+  // loadout of the style a task asks for puts the effect on enemies, the item that does it best is suggested.
+  const wanted = taskEffects(session.gameData);
+  const applies = (setup: Setup, effect: string) => canApply(data, buildFight(targets[0].context, setup, targets[0].enemy).player, effect);
+  for (const [effect, want] of wanted) {
+    const def = data.effects.get(effect);
+    if (!def || targets.length === 0) continue;
+    for (const style of want.styles) {
+      const fits = (setup: Setup) => style === null || resolveStance(data, setup).stance.style === style;
+      if (fought.some((entry) => fits(entry.setup) && applies(entry.setup, effect))) continue;
+      let best: (Candidate<EquipItem> & { base: string; reference: number }) | null = null;
+      for (const { title, setup } of own) {
+        const reference = fits(setup) ? referenceFor(title) : undefined;
+        if (!reference) continue;
+        const target = targets[reference.enemy];
+        for (const item of data.equipment.values()) {
+          if (!itemApplies(data, item, effect) || !levelsMet(item.requirements, levels)) continue;
+          const how = getting(item);
+          if (!how) continue;
+          for (const next of placements(session, setup, item)) {
+            if (!fits(next) || killsAt(target, next) <= 0) continue;
+            const sim = simulate(target.context, next, { kind: 'enemy', enemy: target.enemy }, { maxMs: EFFECT_SIM_MS, seed: 1 });
+            const amount = (want.measure === 'damage' ? sim.effectDamagePerHour : sim.appliedPerHour)[effect] ?? 0;
+            if (amount > 0) best = better({ choice: item, setup: next, value: amount, ...how, base: title, reference: reference.enemy }, best);
+          }
+        }
+      }
+      if (!best) continue;
+      const base = own.find((entry) => entry.title === best!.base)!.setup;
+      suggest({
+        kind: 'effect', need: def.name, style: resolveStance(data, best.setup).stance.style, item: best.choice.id, name: best.choice.name,
+        owned: best.owned, how: best.how, hours: best.hours, base: best.base, loadout: `${best.base} with ${best.choice.name}`,
+        reference: enemies[best.reference].name, killsPerHour: killsAt(targets[best.reference], best.setup),
+        baseKillsPerHour: killsAt(targets[best.reference], base), perHour: best.value, measure: want.measure,
+      }, best.setup);
+    }
+  }
+  // For every loadout that puts a wanted effect on enemies, the fights likeliest to be quickest are simulated: the
+  // best few in each enemy level range the tasks ask about.
+  // A suggested change is only simulated for effects none of your own loadouts applies: tasks use your own first.
+  const rank = (entry: FightRate) => (enemies[entry.enemy].unlocked ? 2 : 0) + (entry.safe ? 1 : 0);
+  const ownApply = new Set([...wanted.keys()].filter((effect) => setups.some(({ setup }) => applies(setup, effect))));
+  for (const [index, { title, setup }] of fought.entries()) {
+    const effects = [...wanted].filter(([effect]) => applies(setup, effect) && (index < setups.length || !ownApply.has(effect)));
+    if (effects.length === 0) continue;
+    const stance = resolveStance(data, setup).stance.id;
+    const mine = fights.filter((entry) => entry.loadout === title && entry.stance === stance && enemies[entry.enemy].inArea);
+    const chosen = new Set<FightRate>();
+    for (const [, want] of effects) {
+      for (const band of want.bands) {
+        const inBand = mine.filter((entry) => within(enemies[entry.enemy].level, band.min, band.max));
+        const top = (by: (entry: FightRate) => number, count: number) => [...inBand].sort((a, b) => rank(b) - rank(a) || by(b) - by(a)).slice(0, count);
+        for (const entry of [...top((entry) => entry.landedPerHour, 3), ...top((entry) => entry.killsPerHour, 2)]) chosen.add(entry);
+      }
+    }
+    for (const entry of chosen) {
+      const target = targets[entry.enemy];
+      const sim = simulate(target.context, setup, { kind: 'enemy', enemy: target.enemy }, { maxMs: EFFECT_SIM_MS, seed: 1 });
+      entry.effects = Object.fromEntries(effects.map(([effect]) => [effect, { applied: sim.appliedPerHour[effect] ?? 0, damage: sim.effectDamagePerHour[effect] ?? 0 }]));
+    }
+  }
+  return { enemies, fights, loadouts, stanceWeapons, suggestions, prayerReach, prayerTargets };
+}
+
+/** A weapon, item or set of prayers tried in a loadout, and how good and how easy to get it is. */
+interface Candidate<T> { choice: T; setup: Setup; value: number; owned: boolean; hours: number; how: string }
+
+/** What you own beats what you would have to get; then quick to get beats slow; then the higher value. */
+function better<T extends Candidate<unknown>>(candidate: T, best: T | null): T {
+  if (!best) return candidate;
+  if (candidate.owned !== best.owned) return candidate.owned ? candidate : best;
+  const quick = (entry: T) => entry.owned || entry.hours <= QUICK_HOURS;
+  if (quick(candidate) !== quick(best)) return quick(candidate) ? candidate : best;
+  const wins = quick(candidate) ? candidate.value > best.value : candidate.hours < best.hours;
+  return wins ? candidate : best;
+}
+
+/** The ways an item can go into a loadout: each free-to-use slot it fits; a weapon in its first stance of the same style. */
+function placements(session: CombatSession, setup: Setup, item: EquipItem): Setup[] {
+  const data = session.data;
+  const levels = session.profile.levels;
+  if (item.slot === 'Weapon') {
+    const style = resolveStance(data, setup).stance.style;
+    const stance = (data.weaponTypes.get(item.weapon?.type ?? '') ?? []).find((id) => data.stances.get(id)?.style === style);
+    const next = stance ? withWeapon(session, setup, item, stance) : null;
+    return next ? [next] : [];
+  }
+  const weapon = data.equipment.get(setup.equipment.Weapon ?? '');
+  const out: Setup[] = [];
+  for (const slot of data.slots) {
+    if (slot.fits !== item.slot || !levelsMet(slot.requirements, levels) || weapon?.occupies.includes(slot.id)) continue;
+    const next = cloneSetup(setup);
+    next.equipment[slot.id] = item.id;
+    for (const other of item.occupies) if (other !== slot.id) delete next.equipment[other];
+    out.push(next);
+  }
+  return out;
+}
+
+/** Whether these effect applications put `effect` on the target, directly or through an effect they apply. */
+function appliesTo(data: CombatData, list: EffectApplication[], effect: string, depth = 0): boolean {
+  return list.some((entry) => (entry.appliesTo === 'Target' && entry.effect === effect)
+    || (depth < 2 && appliesTo(data, data.effects.get(entry.effect)?.block.effects ?? [], effect, depth + 1)));
+}
+
+/** Whether a fighter can put an effect on its target: from its gear, passives and prayers, or one of its attacks. */
+function canApply(data: CombatData, player: FighterBase, effect: string): boolean {
+  return appliesTo(data, player.effects, effect)
+    || [player.normal, ...player.specials.map((special) => special.attack)].some((attack) => appliesTo(data, [...attack.preHit, ...attack.onHit], effect));
+}
+
+/** Whether an item puts an effect on enemies: through its own effects or its special attacks. */
+function itemApplies(data: CombatData, item: EquipItem, effect: string): boolean {
+  return appliesTo(data, item.block.effects, effect) || item.attacks.some(({ attack }) => {
+    const def = data.attacks.get(attack);
+    return def !== undefined && appliesTo(data, [...def.preHit, ...def.onHit], effect);
+  });
+}
+
+interface EffectWant {
+  /** Whether tasks count the times it is applied or the damage it deals. */
+  measure: 'applied' | 'damage';
+  /** The player combat styles tasks ask for it with; null for any. */
+  styles: (string | null)[];
+  /** The enemy combat level ranges tasks ask for it against. */
+  bands: { min?: number; max?: number }[];
+}
+
+/** The effects Mastery Guild tasks ask you to put on enemies, with the styles and enemy levels they ask for. */
+function taskEffects(gameData: GameDataPackage): Map<string, EffectWant> {
+  const wanted = new Map<string, EffectWant>();
+  const tail = (value: unknown) => String(value ?? '').slice(String(value ?? '').lastIndexOf(':') + 1);
+  for (const task of gameData.Objects.MasteryGuildTask ?? []) {
+    const goal = task.Goal as { Type?: unknown; Data?: Record<string, unknown> } | undefined;
+    const type = tail(goal?.Type);
+    if (type !== 'CombatApplyEffect' && type !== 'CombatDamageDealtByEffect') continue;
+    const effect = tail(type === 'CombatApplyEffect' ? goal?.Data?.Effect : goal?.Data?.CombatEffect);
+    if (!effect) continue;
+    const want = wanted.get(effect) ?? { measure: type === 'CombatApplyEffect' ? 'applied' : 'damage', styles: [], bands: [] };
+    wanted.set(effect, want);
+    const conditions = Array.isArray(goal?.Data?.Conditions) ? goal.Data.Conditions as { Type?: unknown; Data?: Record<string, unknown> }[] : [];
+    let style: string | null = null;
+    let band: { min?: number; max?: number } = {};
+    for (const condition of conditions) {
+      const kind = tail(condition.Type);
+      const who = (condition.Data?.Component as { Component?: unknown } | undefined)?.Component;
+      if (kind === 'CharacterUsingCombatStyle' && who === 'Player') style = tail(condition.Data?.Style);
+      if (kind === 'EnemyCombatLevelCondition') {
+        const { MinCombatLevel: min, MaxCombatLevel: max } = condition.Data ?? {};
+        band = { min: typeof min === 'number' ? min : undefined, max: typeof max === 'number' ? max : undefined };
+      }
+    }
+    if (!want.styles.includes(style)) want.styles.push(style);
+    if (!want.bands.some((entry) => entry.min === band.min && entry.max === band.max)) want.bands.push(band);
+  }
+  return wanted;
+}
+
+const within = (value: number, min?: number, max?: number) => (min === undefined || value >= min) && (max === undefined || value <= max);
+
+/** Whether an item's stats or bonuses give lifesteal on every hit (not only to one effect, such as bleed). */
+function givesLifesteal(item: EquipItem): boolean {
+  return Object.keys(item.stats).some((stat) => /lifesteal/i.test(stat))
+    || item.block.bonuses.some((bonus) => /lifesteal/i.test(bonus.keys.stat ?? '') && bonus.value > 0);
+}
+
+/** The prayer costs Mastery Guild tasks ask for, lowest first. */
+function taskPrayerCosts(gameData: GameDataPackage): number[] {
+  const costs = new Set<number>();
+  for (const task of gameData.Objects.MasteryGuildTask ?? []) {
+    const goal = task.Goal as { Data?: { Conditions?: unknown } } | undefined;
+    const conditions = Array.isArray(goal?.Data?.Conditions) ? goal.Data.Conditions as { Type?: unknown; Data?: { MinBaseTotalCost?: unknown } }[] : [];
+    for (const condition of conditions) {
+      const cost = condition.Data?.MinBaseTotalCost;
+      if (String(condition.Type).endsWith(':TotalPrayerCostActive') && typeof cost === 'number' && cost > 0) costs.add(cost);
+    }
+  }
+  return [...costs].sort((a, b) => a - b);
+}
+
+function combatPrayerSlots(data: CombatData, levels: Record<string, number>): number {
+  return data.prayerSlots.filter((slot) => slot.fits === 'CombatPrayer' && levelsMet(slot.requirements, levels)).length;
+}
+
+/** The highest total cost any `slots` of these prayers come to. */
+function mostCost(prayers: PrayerDef[], slots: number): number {
+  return prayers.map((prayer) => prayer.cost).sort((a, b) => b - a).slice(0, slots).reduce((sum, cost) => sum + cost, 0);
+}
+
+/** Sets of prayers that fill every slot and cost at least `cost` together; a free slot is always worth filling. */
+function prayerSets(pool: PrayerDef[], slots: number, cost: number, limit = 300): PrayerDef[][] {
+  const size = Math.min(slots, pool.length);
+  const sets: PrayerDef[][] = [];
+  const walk = (start: number, chosen: PrayerDef[], total: number) => {
+    if (chosen.length === size) {
+      if (total >= cost) sets.push(chosen);
+      return;
+    }
+    for (let index = start; index < pool.length && sets.length < limit; index++) walk(index + 1, [...chosen, pool[index]], total + pool[index].cost);
+  };
+  walk(0, [], 0);
+  return sets;
+}
+
+/** The lowest Prayer level whose prayers cost `cost` or more together, and the dearest of them, if any level does. */
+function prayerLevelFor(data: CombatData, levels: Record<string, number>, cost: number): { level: number; prayers: string[] } | null {
+  // Only prayers that ask for nothing beyond levels you can train, other skills' levels you already have included.
+  const candidates = [...data.prayers.values()].filter((prayer) => prayer.slotType === 'CombatPrayer' && prayer.requirements.other.length === 0
+    && Object.entries(prayer.requirements.levels).every(([skill, level]) => skill === 'Prayer' || (levels[skill] ?? 1) >= level));
+  const steps = [...new Set(candidates.map((prayer) => prayer.requirements.levels.Prayer ?? 1))]
+    .filter((level) => level > (levels.Prayer ?? 1)).sort((a, b) => a - b);
+  for (const level of steps) {
+    const at = { ...levels, Prayer: level };
+    const pool = candidates.filter((prayer) => levelsMet(prayer.requirements, at)).sort((a, b) => b.cost - a.cost);
+    const slots = combatPrayerSlots(data, at);
+    if (mostCost(pool, slots) >= cost) return { level, prayers: pool.slice(0, slots).map((prayer) => prayer.name) };
+  }
+  return null;
 }

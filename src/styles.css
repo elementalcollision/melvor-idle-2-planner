@@ -787,6 +787,7 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
   .guild-task .adv-progress, .guild-task .quest-goal-count, .guild-task-gap { display: none; }
   .guild-overview li { grid-template-columns: 100px minmax(0, 1fr) 70px; }
   .guild-overview li > span:nth-child(2) { display: none; }
+  .guild-weapons li { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-height: 820px) { .sidebar-bottom p { display: none; } .sidebar-bottom .build-label { display: block; margin-top: 6px; } }

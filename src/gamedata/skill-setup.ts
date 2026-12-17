@@ -309,7 +309,8 @@ export function guildPlan(context: ProgressContext, entity: string, bonuses: Act
         progress: Math.floor(Math.min(skillXp, xpAtLevel(level))), max: xpAtLevel(level),
         seconds: fastest ? remaining / fastest.xpPerHour * 3600 : null,
         blocked: null,
-        note: fastest ? `${fastest.name}, ${whole(remaining)} XP to go` : null,
+        note: fastest ? `${fastest.name}, ${whole(remaining)} XP to go`
+          : combat && shortId(entity) === 'Slayer' ? 'Slayer XP comes only from kills on Slayer tasks, which these times do not plan' : null,
         combat: fighting !== null,
       });
       continue;
