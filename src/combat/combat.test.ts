@@ -160,6 +160,17 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
         expect(Number(change.need)).toBeLessThanOrEqual(rates.prayerReach);
         expect(rates.loadouts.every((loadout) => loadout.prayerCost < Number(change.need))).toBe(true);
         expect(rates.fights.find((entry) => entry.loadout === change.loadout)?.prayerCost).toBe(Number(change.need));
+      } else if (change.kind === 'light') {
+        // Light only where some area is darker than the loadout's light, with more light than it has, fought only
+        // in dark areas, and able to hit where it was made for.
+        expect(change.darkness).toBeGreaterThan(0);
+        expect(Number(change.need)).toBeGreaterThan(0);
+        expect(change.killsPerHour).toBeGreaterThan(change.baseKillsPerHour);
+        const area = [...session.data.areas.values()].find((entry) => entry.name === change.where)!;
+        expect(area.darkness).toBe(change.darkness);
+        const darkEnemies = new Set([...session.data.areas.values()].filter((entry) => entry.darkness > 0)
+          .flatMap((entry) => [...entry.enemies, ...entry.waves.flatMap((wave) => wave.enemies.map((member) => member.enemy))]));
+        for (const entry of rates.fights.filter((fight) => fight.loadout === change.loadout)) expect(darkEnemies.has(rates.enemies[entry.enemy].id)).toBe(true);
       } else if (change.kind === 'lifesteal') {
         expect(rates.fights.some((entry) => !entry.suggested && entry.stealPerHour > 0)).toBe(false);
         expect(Number(change.need)).toBeGreaterThan(0);

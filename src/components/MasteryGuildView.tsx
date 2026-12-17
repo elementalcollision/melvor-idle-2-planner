@@ -49,6 +49,7 @@ const perHour = (value: number) => Math.round(value).toLocaleString();
 function changeLabel(change: LoadoutSuggestion): string {
   if (change.kind === 'prayers') return `Prayers costing ${change.need}`;
   if (change.kind === 'lifesteal') return `${Math.round(Number(change.need) * 100)}% lifesteal`;
+  if (change.kind === 'light') return `${change.need} light`;
   return change.need;
 }
 
@@ -61,6 +62,12 @@ function changeDetail(change: LoadoutSuggestion): string {
   if (change.kind === 'prayers') {
     return `In ${change.base} it ${kills} (${perHour(change.baseKillsPerHour)} with your own prayers). `
       + `Tasks that ask for prayers costing up to ${change.need} in all are timed with these.`;
+  }
+  if (change.kind === 'light') {
+    const lit = Number(change.need) >= (change.darkness ?? 0) ? 'which lights it fully' : 'the most you can have';
+    const before = change.baseKillsPerHour > 0 ? `${perHour(change.baseKillsPerHour)} without it` : 'it is too dark to hit there without it';
+    return `In ${change.base} it gives ${change.need} light against darkness ${change.darkness ?? '?'} in ${change.where ?? 'the area'}, ${lit}, `
+      + `and ${kills} (${before})${change.unsafe ? ', though not safely yet' : ''}. Fights in dark areas are timed with it.`;
   }
   if (change.kind === 'lifesteal') {
     return `In ${change.base} it steals about ${perHour(change.perHour ?? 0)} HP an hour from ${change.reference}, at least 1 a hit, counting only HP you had lost. `
@@ -217,6 +224,7 @@ function MasteryGuildView({ save, gameData, skill, onSelectSkill, onImportSave, 
               + 'Lifesteal heals at least 1 HP for each hit that deals damage, and counts only HP you had lost. '
               + 'A ward soaks the share of each hit it still has left and wears down by 1 a hit, which is how ward tasks are timed. '
               + 'Armour stays on until one hit gets through it with at least its value left over. '
+              + 'In dark areas, each point of darkness your light does not cover takes 5% off your accuracy and evasion, so light you own is added there. '
               + 'Stun and bleed tasks are timed by simulating the likeliest quickest fights.'}</p>}
         </section>
       </>}

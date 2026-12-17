@@ -200,4 +200,30 @@ describe('combat task times', () => {
     expect(combatTaskTime(effects, 'CombatApplyEffect', stun, 80)).toEqual({ seconds: 7200, blocked: null, note: 'Golbin, Live: Melee, Slash' });
     expect(combatTaskTime(effects, 'CombatDamageDealtByEffect', bleed, 900)).toEqual({ seconds: 3600, blocked: null, note: 'Golbin, Live: Melee with Mantis Defender, Stab' });
   });
+
+  it('times fights in dark areas with light you own as your own loadout, and asks for light you would have to get', () => {
+    const light = (owned: boolean, name: string): LoadoutSuggestion => ({
+      kind: 'light', need: '46', style: 'Melee', item: null, name, owned, how: owned ? 'In your bank' : 'Glowstone Ring: fish it at Shimmering Depths',
+      hours: owned ? 0 : 2, base: 'Live: Melee', loadout: `Live: Melee with ${name}`, reference: 'Wraith', killsPerHour: 50, baseKillsPerHour: 10,
+      where: 'Mausoleum', darkness: 54,
+    });
+    const dark = (owned: boolean, ownFight: boolean): CombatRates => ({
+      ...rates,
+      enemies: [...rates.enemies, enemy('Wraith', 60, 'Magic', { where: 'Mausoleum' })],
+      fights: [
+        ...rates.fights,
+        ...(ownFight ? [fight(3, 'Live: Melee', 'Melee', 'Stab', { killsPerHour: 10 })] : []),
+        fight(3, 'Live: Melee with Rune Lantern', 'Melee', 'Stab', { killsPerHour: 50, suggested: true }),
+      ],
+      suggestions: [light(owned, 'Rune Lantern')],
+    });
+    const wraith = { Enemy: 'MelvorBase:Wraith', Conditions: null };
+    // A lantern from your bank beats fighting half blind.
+    expect(combatTaskTime(dark(true, true), 'CombatKillEnemy', wraith, 100)).toEqual({ seconds: 7200, blocked: null, note: 'Wraith, Live: Melee with Rune Lantern, Stab' });
+    // Light you would have to get is used only when your own loadouts cannot fight there at all.
+    expect(combatTaskTime(dark(false, true), 'CombatKillEnemy', wraith, 100)!.note).toBe('Wraith, Live: Melee, Stab');
+    expect(combatTaskTime(dark(false, false), 'CombatKillEnemy', wraith, 100)).toEqual({
+      seconds: 7200, blocked: 'get the light first: Glowstone Ring: fish it at Shimmering Depths', note: 'Wraith, Live: Melee with Rune Lantern, Stab',
+    });
+  });
 });
