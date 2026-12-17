@@ -68,16 +68,16 @@ export interface FightRate {
  * prayers that add up to a cost theirs fall short of, or an item that gives lifesteal or puts an effect on enemies.
  */
 export interface LoadoutSuggestion {
-  kind: 'stance' | 'prayers' | 'lifesteal' | 'effect';
+  kind: 'stance' | 'prayers' | 'lifesteal' | 'effect' | 'light';
   /**
-   * The stance it opens, the prayers' total cost, the lifesteal it gives (a fraction of damage dealt), or the
-   * effect it puts on enemies.
+   * The stance it opens, the prayers' total cost, the lifesteal it gives (a fraction of damage dealt), the effect
+   * it puts on enemies, or the light the loadout has with it.
    */
   need: string;
   style: string;
-  /** The weapon or item to put in; null for prayers. */
+  /** The weapon or item to put in; null for prayers and light (which can be several items). */
   item: string | null;
-  /** The weapon, the item, or the prayers joined with " + ". */
+  /** The weapon, the item, or the prayers or light items joined with " + ". */
   name: string;
   owned: boolean;
   /** How to get it (the bank, a shop, a recipe, a drop), and roughly how long; 0 when owned. */
@@ -93,6 +93,11 @@ export interface LoadoutSuggestion {
   /** On the reference enemy, per hour: hitpoints stolen, or the effect's applications or damage (see `measure`). */
   perHour?: number;
   measure?: 'applied' | 'damage';
+  /** For light: the dark area it is made for, and that area's darkness. */
+  where?: string;
+  darkness?: number;
+  /** True when the fight it is compared on is still not safe with the change. */
+  unsafe?: boolean;
 }
 
 /** A prayer cost tasks ask for that no prayers you can use add up to, and the Prayer level that opens a set that does. */
@@ -234,14 +239,16 @@ export function combatTaskTime(rates: CombatRates, type: string, data: Record<st
   const blockedBy = (fight: FightRate) => {
     const facts = rates.enemies[fight.enemy];
     const change = fight.suggested ? rates.suggestions.find((entry) => entry.loadout === fight.loadout) : undefined;
-    if (change && !change.owned) return `get a ${change.name} first: ${lowerFirst(change.how)}`;
+    if (change && !change.owned) return change.kind === 'light' ? `get the light first: ${change.how}` : `get a ${change.name} first: ${lowerFirst(change.how)}`;
     if (!facts.unlocked) return `${facts.where ?? facts.name} is locked`;
     return fight.safe ? null : 'not safe with your loadouts yet';
   };
 
   // Your own loadouts first; a weapon suggested for a stance they lack only when none of them can do the task.
-  const own = fitting.filter((fight) => !fight.suggested);
-  const suggested = fitting.filter((fight) => fight.suggested);
+  // Light you already own counts as your own loadout: it is only fought in dark areas, where it does better.
+  const ownLight = new Set(rates.suggestions.filter((change) => change.kind === 'light' && change.owned).map((change) => change.loadout));
+  const own = fitting.filter((fight) => !fight.suggested || ownLight.has(fight.loadout));
+  const suggested = fitting.filter((fight) => fight.suggested && !ownLight.has(fight.loadout));
 
   if (type === 'CombatKillEnemyTime') {
     const limit = num(data.TimeMS);

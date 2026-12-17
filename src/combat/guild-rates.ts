@@ -339,6 +339,101 @@ export function guildRates(session: CombatSession): CombatRates {
     }
   }
 
+  // Light: in a dark area each point of darkness your light does not cover takes 5% off your accuracy and evasion,
+  // up to 20 points, where you no longer hit at all (as the game does). A loadout short of light somewhere gets the
+  // brightest items you have put in, brightest first, as many as each dark area needs; items you would have to get
+  // only when your own are not enough. Its fights in dark areas are timed with them.
+  const darkAreas = [...new Set(targets.filter((target) => target.area.darkness > 0).map((target) => target.area))]
+    .sort((a, b) => a.darkness - b.darkness);
+  const lights = [...data.equipment.values()]
+    .map((item) => ({ item, light: lightOf(item) }))
+    .filter((entry) => entry.light > 0 && entry.item.slot !== 'Weapon' && levelsMet(entry.item.requirements, levels))
+    .sort((a, b) => b.light - a.light);
+  const inDark = (target: Target) => target.area.darkness > 0;
+  for (const { title, setup } of darkAreas.length > 0 ? own : []) {
+    const area = (where: AreaDef) => targets.find((target) => target.area === where)!;
+    const unlit = (next: Setup, where: AreaDef) => {
+      const target = area(where);
+      return derive(buildFight(target.context, next, target.enemy).player, data).darkness;
+    };
+    if (darkAreas.every((where) => unlit(setup, where) <= 0)) continue;
+    type Piece = { item: EquipItem; owned: boolean; how: string; hours: number };
+    // Adds light items one at a time, brightest first, each into a slot whose own item gives less light; with
+    // `getMore`, items you would have to get soon as well as your own.
+    const kits = (start: Setup, first: Piece[], getMore: boolean) => {
+      const steps: { setup: Setup; items: Piece[] }[] = first.length > 0 ? [{ setup: start, items: first }] : [];
+      let current = start;
+      const items = [...first];
+      const filled = new Set<string>();
+      for (const { item, light } of lights) {
+        if (filled.has(item.slot) || Object.values(current.equipment).includes(item.id)) continue;
+        const how = getting(item);
+        if (!how || (!how.owned && (!getMore || how.hours > QUICK_HOURS))) continue;
+        // The slot it fits whose item now gives the least light, and then the fewest stats.
+        const options = placements(session, current, item).map((next) => {
+          const slot = Object.keys(next.equipment).find((key) => next.equipment[key] === item.id && current.equipment[key] !== item.id)!;
+          const replaced = data.equipment.get(current.equipment[slot] ?? '');
+          return { next, lost: replaced ? lightOf(replaced) : 0, stats: replaced ? totalStats(replaced) : 0 };
+        }).filter((option) => option.lost < light).sort((a, b) => a.lost - b.lost || a.stats - b.stats);
+        if (options.length === 0) continue;
+        filled.add(item.slot);
+        current = options[0].next;
+        items.push({ item, ...how });
+        steps.push({ setup: current, items: [...items] });
+      }
+      return steps;
+    };
+    // A two-handed weapon leaves no hand for a lantern, so the strongest one-handed weapon of the same style you
+    // own is tried as well.
+    const style = resolveStance(data, setup).stance.style;
+    const weapon = data.equipment.get(setup.equipment.Weapon ?? '');
+    const oneHanded = weapon?.occupies.includes('Offhand') ? [...data.equipment.values()]
+      .filter((item) => item.slot === 'Weapon' && !item.occupies.includes('Offhand') && (session.profile.owned[item.id] ?? 0) > 0
+        && levelsMet(item.requirements, levels)
+        && (data.weaponTypes.get(item.weapon?.type ?? '') ?? []).some((id) => data.stances.get(id)?.style === style))
+      .sort((a, b) => totalStats(b) - totalStats(a))[0] : undefined;
+    const swapped = oneHanded && placements(session, setup, oneHanded)[0];
+    const swap: Piece[] = oneHanded ? [{ item: oneHanded, owned: true, how: 'In your bank', hours: 0 }] : [];
+    // In order of preference: your own items, then ones to get, then the same with the one-handed weapon.
+    const tiers = [kits(setup, [], false), kits(setup, [], true), ...(swapped ? [kits(swapped, swap, false), kits(swapped, swap, true)] : [])];
+    const made = new Set<string>();
+    for (const where of darkAreas) {
+      if (unlit(setup, where) <= 0) continue;
+      // The fewest items that light it fully, or failing that the most light you could have.
+      const step = tiers.map((steps) => steps.find((entry) => unlit(entry.setup, where) <= 0)).find(Boolean)
+        ?? tiers.flat().sort((a, b) => unlit(a.setup, where) - unlit(b.setup, where) || a.items.length - b.items.length)[0];
+      // Only light that lets you hit there at all, and more than you have.
+      if (!step || unlit(step.setup, where) >= 20 || unlit(step.setup, where) >= unlit(setup, where)) continue;
+      const name = step.items.map(({ item }) => item.name).join(' + ');
+      if (made.has(name)) continue;
+      made.add(name);
+      const loadout = `${title} with ${name}`;
+      // Fought in every dark area; compared on the toughest open enemy where it is made for, safe fights first.
+      const lit: FightRate[] = [];
+      for (const [index, target] of targets.entries()) {
+        if (!inDark(target)) continue;
+        const result = fight(index, loadout, step.setup);
+        if (typeof result !== 'string') lit.push({ ...result, suggested: true });
+      }
+      const reference = lit.filter((entry) => targets[entry.enemy].area === where)
+        .sort((a, b) => rank(b) - rank(a) || enemies[b.enemy].level - enemies[a.enemy].level)[0];
+      if (!reference) continue;
+      const before = fights.find((entry) => !entry.suggested && entry.loadout === title && entry.enemy === reference.enemy && entry.stance === reference.stance);
+      const unowned = step.items.filter((entry) => !entry.owned);
+      const target = targets[reference.enemy];
+      const light = derive(buildFight(target.context, step.setup, target.enemy).player, data).totals.get('Character', 'FlatLight');
+      suggestions.push({
+        kind: 'light', need: String(Math.round(light)), style, item: null, name,
+        owned: unowned.length === 0, how: unowned.length === 0 ? 'In your bank' : unowned.map((entry) => `${entry.item.name}: ${lowerFirst(entry.how)}`).join('; '),
+        hours: unowned.reduce((sum, entry) => sum + entry.hours, 0), base: title, loadout,
+        reference: enemies[reference.enemy].name, killsPerHour: reference.killsPerHour, baseKillsPerHour: before?.killsPerHour ?? 0,
+        where: where.name, darkness: where.darkness, unsafe: !reference.safe,
+      });
+      fought.push({ title: loadout, setup: step.setup });
+      fights.push(...lit);
+    }
+  }
+
   // Effects: tasks count the stuns you land or the bleed damage you deal, which the estimate leaves out. Where no
   // loadout of the style a task asks for puts the effect on enemies, the item that does it best is suggested.
   const wanted = taskEffects(session.gameData);
@@ -536,6 +631,13 @@ function taskStealBands(gameData: GameDataPackage): { min?: number; max?: number
   }
   return [...bands.values()];
 }
+
+/** The light an item gives when worn. */
+function lightOf(item: EquipItem): number {
+  return item.block.bonuses.reduce((sum, bonus) => sum + (bonus.type === 'Character' && bonus.name === 'FlatLight' && bonus.on === 'Player' && !bonus.condition ? bonus.value : 0), 0);
+}
+
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 /** Whether an item's stats or bonuses give lifesteal on every hit (not only to one effect, such as bleed). */
 function givesLifesteal(item: EquipItem): boolean {

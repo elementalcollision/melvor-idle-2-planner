@@ -126,6 +126,9 @@ export interface Derived {
   negation: number;
   reflect: number;
   doubleWard: number;
+  /** Darkness your light does not cover here, before the game's cap of 20 (0 when fully lit). */
+  darkness: number;
+  /** What darkness leaves of your accuracy and evasion: 5% off for each point not covered, up to 20. */
   darknessFactor: number;
   totals: Totals;
 }
@@ -162,11 +165,10 @@ export function derive(base: FighterBase, data: CombatData, temporary: { bonus: 
     stats[stat] = data.statAllowsNegative.get(stat) ? value : Math.max(0, value);
   }
 
-  let darknessFactor = 1;
-  if (base.isPlayer && base.darkness > 0) {
-    const darkness = Math.trunc(base.darkness * (1 + character('PercentDarkness')) - character('FlatLight'));
-    darknessFactor = 1 - 0.05 * Math.min(20, Math.max(0, darkness));
-  }
+  // The game's darkness penalty: the area's darkness, scaled, plus any flat darkness, less your light.
+  const darkness = base.isPlayer
+    ? Math.max(0, Math.trunc(base.darkness * (1 + character('PercentDarkness')) + character('FlatDarkness') - character('FlatLight'))) : 0;
+  const darknessFactor = 1 - 0.05 * Math.min(20, darkness);
 
   const accuracyLevel = levelSum(levels, base.style.accuracyLevels);
   const accuracy = Math.max(1, Math.trunc(Math.floor((accuracyLevel + 9) * ((stats[base.stance.accuracyStat] ?? 0) + 64)
@@ -216,6 +218,7 @@ export function derive(base: FighterBase, data: CombatData, temporary: { bonus: 
     negation: Math.min(1, Math.max(0, character('AttackDamageNegationChance'))),
     reflect: Math.max(0, character('PercentAttackReflect')),
     doubleWard: Math.min(1, Math.max(0, character('DoubleWardDamageChance'))),
+    darkness,
     darknessFactor,
     totals,
   };
