@@ -6,6 +6,7 @@ import type { StoredGameData } from '../gamedata/store';
 import type { DecodedSave } from '../schemas/save';
 import { formatGp } from './combat-ui';
 import { BankLayouts } from './BankLayouts';
+import { BankRoom } from './BankRoom';
 import { IconLabel } from './GameIcon';
 import { RequirementList, SetupPanel } from './progress-ui';
 
@@ -17,7 +18,7 @@ interface BankViewProps {
   onOpenItem?: (id: string) => void;
 }
 
-const ROLE_ORDER: BankRole[] = ['now', 'later', 'quest', 'key', 'consumable', 'open', 'gear', 'tool', 'keepsake', 'sell'];
+const ROLE_ORDER: BankRole[] = ['now', 'later', 'quest', 'key', 'consumable', 'open', 'gear', 'tool', 'keepsake', 'outgrown', 'sell'];
 const PAGE = 50;
 const UPGRADES_SHOWN = 5;
 const count = (value: number) => value.toLocaleString('en-US');
@@ -27,6 +28,7 @@ const VERDICTS: Record<EmptyPlaceholder['verdict'], { label: string; hint: strin
   worn: { label: 'Gear you have on', hint: 'Keep these: the item returns here when you take it off.' },
   useful: { label: 'Items you still use', hint: 'Keep these if you will make or find the item again.' },
   spare: { label: 'Gear you are not wearing', hint: 'Only worth keeping if you plan to wear it again.' },
+  outgrown: { label: 'Gear you have outgrown', hint: 'You own something for the slot that is as good or better on every stat. Removing these frees their slots.' },
   'no use': { label: 'Items nothing uses', hint: 'Removing these placeholders frees their slots.' },
 };
 
@@ -74,6 +76,7 @@ function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: 
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(PAGE);
   const [allUpgrades, setAllUpgrades] = useState(false);
+  const [makeRoom, setMakeRoom] = useState(0);
 
   const tabLabel = (index: number | null) => (index === null ? null : report?.tabs[index]?.label ?? `Tab ${index + 1}`);
   const roles = useMemo(() => {
@@ -105,6 +108,7 @@ function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: 
     .map((verdict) => ({ verdict, list: report?.empty.filter((entry) => entry.verdict === verdict) ?? [] }))
     .filter((group) => group.list.length > 0);
   const sell = roles.get('sell');
+  const outgrown = roles.get('outgrown');
 
   return <div className="content-wrap bank-view">
     <section className="page-heading">
@@ -112,7 +116,7 @@ function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: 
       <div>
         <p className="eyebrow">FROM YOUR SAVE’S BANK LAYOUT</p>
         <h1>Bank</h1>
-        <p className="heading-subtitle">How full your bank is, the cheapest ways to make room, what each item is still for, and a layout string to tidy it in the game.</p>
+        <p className="heading-subtitle">How full your bank is, a plan to make room, what each item is still for, and a layout string to tidy it in the game.</p>
       </div>
     </section>
     <SetupPanel needsGameData={!gameData} needsSave={!save} onOpenSettings={onOpenSettings} onImportSave={onImportSave}>
@@ -142,6 +146,8 @@ function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: 
           </p>}
           {settings?.automaticPlaceholders && <p className="adv-note">With automatic placeholders on, an item you sell or use up keeps its slot until you remove its placeholder.</p>}
         </section>
+
+        <BankRoom report={report} upgradeTitle={upgradeTitle} onSetUpString={() => setMakeRoom((value) => value + 1)} />
 
         <section className="settings-section bank-upgrades" aria-labelledby="bank-upgrades">
           <div className="settings-section-heading"><h2 id="bank-upgrades">More room</h2></div>
@@ -187,12 +193,14 @@ function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: 
           </>}
         </section>
 
-        {save && gameData && context && classifier && <BankLayouts save={save} data={gameData.data} context={context} classifier={classifier} />}
+        {save && gameData && context && classifier && <BankLayouts save={save} data={gameData.data} context={context} classifier={classifier} makeRoom={makeRoom} />}
 
         <section className="settings-section adv-wide bank-items" aria-labelledby="bank-items">
           <div className="settings-section-heading"><h2 id="bank-items">What your items are for</h2></div>
-          {sell && <p className="adv-note">Nothing in the game uses <strong>{plural(sell.stacks, 'stack')}</strong>: they sell for {formatGp(sell.gp)} GP.
-            {' '}Combat and skilling gear are listed apart, since you may want to wear them again.</p>}
+          {(sell || outgrown) && <p className="adv-note">
+            {sell && <>Nothing in the game uses <strong>{plural(sell.stacks, 'stack')}</strong>: they sell for {formatGp(sell.gp)} GP. </>}
+            {outgrown && <>You have outgrown <strong>{plural(outgrown.stacks, 'stack')}</strong> of gear, worth {formatGp(outgrown.gp)} GP. </>}
+            Other combat and skilling gear is listed apart, since you may want to wear it again.</p>}
           <div className="bank-filters">
             <div className="bank-roles" role="group" aria-label="Show items">
               <button type="button" className={role === 'all' ? 'selected' : ''} aria-pressed={role === 'all'} onClick={() => { setRole('all'); setShown(PAGE); }}>

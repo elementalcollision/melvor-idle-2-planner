@@ -4,7 +4,9 @@ import { SORT_ORDERS, type BankClassifier } from '../gamedata/bank';
 import {
   BankStringError, configEffect, configFromSave, MAX_BANK_TABS, readBankString, writeBankString, type BankConfig,
 } from '../gamedata/bank-config';
-import { CUSTOM_SORT, rebuildTabs, tidyPlaceholders, type RebuildOptions, type TidyOptions } from '../gamedata/bank-layout';
+import {
+  CUSTOM_SORT, lockNeeded, rebuildTabs, sortIntoTabs, tidyPlaceholders, type LockOptions, type RebuildOptions, type TidyOptions,
+} from '../gamedata/bank-layout';
 import type { GameDataPackage } from '../gamedata/game-data';
 import type { ProgressContext } from '../gamedata/requirements';
 import type { DecodedSave } from '../schemas/save';
@@ -15,6 +17,8 @@ interface BankLayoutsProps {
   data: GameDataPackage;
   context: ProgressContext;
   classifier: BankClassifier;
+  /** Bumped by the "Make room" plan: start from your bank and remove placeholders that keep a slot for nothing. */
+  makeRoom?: number;
 }
 
 type Source = 'bank' | 'paste';
@@ -37,7 +41,7 @@ function Toggle({ checked, onChange, children, disabled }: { checked: boolean; o
 }
 
 /** Read a layout string, change it, and write one the game imports. Needs only the save and the game data. */
-export function BankLayouts({ save, data, context, classifier }: BankLayoutsProps) {
+export function BankLayouts({ save, data, context, classifier, makeRoom = 0 }: BankLayoutsProps) {
   const current = useMemo(() => configFromSave(save, ''), [save]);
   const [source, setSource] = useState<Source>(current ? 'bank' : 'paste');
   const [pasteText, setPasteText] = useState('');
@@ -47,7 +51,19 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
   const [rebuildOptions, setRebuildOptions] = useState<Omit<RebuildOptions, 'maxTabs'> & { maxTabs: number | null }>(
     { maxTabs: null, gearApart: true, sellApart: true, orderByUse: false });
   const [tidy, setTidy] = useState(false);
-  const [tidyOptions, setTidyOptions] = useState<TidyOptions>({ noUse: true, spare: false, worn: false });
+  const [tidyOptions, setTidyOptions] = useState<TidyOptions>({ noUse: true, outgrown: true, spare: false, worn: false });
+  const [sort, setSort] = useState(false);
+  const [lock, setLock] = useState(false);
+  const [lockOptions, setLockOptions] = useState<LockOptions>({ using: false, unlockRest: false });
+  const sectionRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (makeRoom === 0) return;
+    if (current) setSource('bank');
+    setTidy(true);
+    setTidyOptions((options) => ({ ...options, noUse: true, outgrown: true }));
+    sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [makeRoom, current]);
   const [settings, setSettings] = useState<Settings>({});
   const [name, setName] = useState('Planner layout');
   const [output, setOutput] = useState<{ text: string; error: string | null }>({ text: '', error: null });
@@ -82,7 +98,9 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
     if (!base) return null;
     let config: BankConfig = base;
     if (rebuild) config = rebuildTabs(config, data, save, classifier, { ...rebuildOptions, maxTabs });
+    else if (sort) config = sortIntoTabs(config, data);
     if (tidy) config = tidyPlaceholders(config, save, classifier, tidyOptions);
+    if (lock) config = lockNeeded(config, save, classifier, lockOptions);
     return {
       ...config,
       name: name.trim() || 'Planner layout',
@@ -90,7 +108,13 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
       autoSort: settings.autoSort ?? config.autoSort,
       sorting: settings.sorting ?? config.sorting,
     };
-  }, [base, rebuild, rebuildOptions, maxTabs, tidy, tidyOptions, settings, name, data, save, classifier]);
+  }, [base, rebuild, rebuildOptions, maxTabs, sort, tidy, tidyOptions, lock, lockOptions, settings, name, data, save, classifier]);
+  // How many items sorting would move, for its label.
+  const moves = useMemo(() => {
+    if (!base) return 0;
+    const sorted = sortIntoTabs(base, data);
+    return sorted.items.filter((entry, index) => entry.tab !== base.items[index].tab).length;
+  }, [base, data]);
   const effect = useMemo(() => (result ? configEffect(result, data, save) : null), [result, data, save]);
 
   useEffect(() => {
@@ -127,9 +151,10 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
   };
 
   const used = save.bank.stacks;
+  const layoutLocked = save.bank.layout?.settings?.configurationLocked === true;
   const tabName = (index: number) => effect?.tabs[index]?.label || `Tab ${index + 1}`;
 
-  return <section className="settings-section adv-wide bank-layout" aria-labelledby="bank-layout">
+  return <section ref={sectionRef} className="settings-section adv-wide bank-layout" aria-labelledby="bank-layout">
     <div className="settings-section-heading"><h2 id="bank-layout">Layout string</h2></div>
     <p className="adv-note">The game can import a whole bank layout from one string: its tabs, which skills each tab collects,
       where every item goes, and the bank’s settings. Start from your bank or a string someone shared, choose what to change, and copy the result into the game.</p>
@@ -170,7 +195,7 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
               Gear and tools in tabs of their own <small>Potions and other toolbelt items you use up stay with the skill that makes them.</small>
             </Toggle>
             <Toggle checked={rebuildOptions.sellApart} onChange={(value) => setRebuildOptions({ ...rebuildOptions, sellApart: value })}>
-              Items nothing uses in a last tab, to sell
+              Items to sell in a last tab <small>Items nothing uses and gear you have outgrown, so you can select the tab and sell.</small>
             </Toggle>
             <Toggle checked={rebuildOptions.orderByUse} onChange={(value) => {
               setRebuildOptions({ ...rebuildOptions, orderByUse: value });
@@ -181,6 +206,13 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
             </Toggle>
           </div>}
 
+          <Toggle checked={sort && !rebuild} onChange={setSort} disabled={rebuild}>
+            <strong>Sort items into your tabs</strong>
+            <small>{rebuild ? 'Rebuilding already puts every item in the tab that collects it.'
+              : moves === 0 ? 'Keeps your tabs. Every item already sits in the tab that collects its skill.'
+                : `Keeps your tabs and moves ${plural(moves, 'item')} to the first tab that collects their skill, the tab the game sends new ones to.`}</small>
+          </Toggle>
+
           <Toggle checked={tidy} onChange={setTidy}>
             <strong>Remove placeholders that keep a slot for nothing</strong>
             <small>An empty placeholder whose flag goes off is removed when you import, which frees its slot.</small>
@@ -189,11 +221,27 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
             <Toggle checked={tidyOptions.noUse} onChange={(value) => setTidyOptions({ ...tidyOptions, noUse: value })}>
               Items nothing uses, and collectables <small>Held ones free their slot when you sell them.</small>
             </Toggle>
+            <Toggle checked={tidyOptions.outgrown} onChange={(value) => setTidyOptions({ ...tidyOptions, outgrown: value })}>
+              Gear you have outgrown <small>You own gear for the slot that is as good or better on every stat. Held ones free their slot when you sell them.</small>
+            </Toggle>
             <Toggle checked={tidyOptions.spare} onChange={(value) => setTidyOptions({ ...tidyOptions, spare: value })}>
               Gear and tools you aren’t wearing
             </Toggle>
             <Toggle checked={tidyOptions.worn} onChange={(value) => setTidyOptions({ ...tidyOptions, worn: value })}>
               Gear you wear and toolbelt items <small>When you take one off, it returns to the tab this layout gives it.</small>
+            </Toggle>
+          </div>}
+
+          <Toggle checked={lock} onChange={setLock}>
+            <strong>Lock items you must keep</strong>
+            <small>Quest hand-ins, keys, gear you wear and collectables. The game won’t sell a locked item, and selling selected items skips it.</small>
+          </Toggle>
+          {lock && <div className="bank-layout-options">
+            <Toggle checked={lockOptions.using} onChange={(value) => setLockOptions({ ...lockOptions, using: value })}>
+              Items you still use too <small>Ingredients, food, potions and chests. You’ll have to unlock one to sell some of it.</small>
+            </Toggle>
+            <Toggle checked={lockOptions.unlockRest} onChange={(value) => setLockOptions({ ...lockOptions, unlockRest: value })}>
+              Unlock everything else
             </Toggle>
           </div>}
         </fieldset>
@@ -229,6 +277,7 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
             <li>{plural(effect.tabs.length, 'tab')}, {plural(result.items.length, 'item')} listed; your bank uses {count(used)} slots now.</li>
             {effect.sameAsBank && <li className="good">This is your bank as it stands. Keep the string as a backup you can import later.</li>}
             {effect.placeholdersOff > 0 && <li>{plural(effect.placeholdersOff, 'more slot')} free up as you sell or use up items whose placeholder is now off.</li>}
+            {lock && <li>{plural(result.items.filter((entry) => entry.locked).length, 'item')} locked.</li>}
             {effect.notHeld > 0 && <li>{plural(effect.notHeld, 'listed item')} you don’t have yet; each goes to its tab when you get it.</li>}
           </ul>
           {(effect.notListed.length > 0 || effect.unknownItems.length > 0 || effect.unknownSkills.length > 0 || effect.badTabs > 0
@@ -239,7 +288,8 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
             {effect.badTabs > 0 && <li>{plural(effect.badTabs, 'item')} point at a tab that doesn’t exist and will go to {tabName(0)}.</li>}
             {effect.duplicates > 0 && <li>{plural(effect.duplicates, 'item')} are listed twice; only the first counts.</li>}
             {effect.tooManyTabs && <li>The game makes at most {MAX_BANK_TABS} tabs; the rest are left out.</li>}
-            {effect.rerouted.length > 0 && <li>{plural(effect.rerouted.length, 'item')} without a placeholder will come back to another tab after running out, because an earlier tab collects their skill: <NameList ids={effect.rerouted.map((entry) => entry.item)} context={context} />.</li>}
+            {effect.rerouted.length > 0 && <li>{plural(effect.rerouted.length, 'item')} without a placeholder will come back to another tab after running out, because an earlier tab collects their skill: <NameList ids={effect.rerouted.map((entry) => entry.item)} context={context} />.
+              {!rebuild && !sort && ' Sort items into your tabs puts them there now.'}</li>}
           </ul>}
 
           <div className="bank-string">
@@ -254,10 +304,11 @@ export function BankLayouts({ save, data, context, classifier }: BankLayoutsProp
               <small>{copied === 'selected' ? 'Selected: press ⌘C or Ctrl+C to copy it.' : `${count(output.text.length)} characters`}</small>
             </div>
           </div>
+          {layoutLocked && <ul className="bank-warnings"><li>Your bank’s layout is locked, and the game won’t import a string while it is. Turn the lock off in the bank’s layout settings first.</li></ul>}
           <ol className="bank-steps">
             <li>In the game, export your current layout first, so you can go back to it.</li>
             <li>Copy this string and paste it into the game’s bank layout import.</li>
-            <li>Importing moves every item, rebuilds the tabs and locks the layout.</li>
+            <li>Importing moves every item, rebuilds the tabs and locks the layout. Unlock it before you import another string.</li>
           </ol>
         </>}
       </div>
