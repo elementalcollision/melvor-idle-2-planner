@@ -215,7 +215,8 @@ export class ItemIndex {
 
   private indexObject(type: string, object: GameObject) {
     const skill = this.skillOf(type, object);
-    const name = nameOf(object);
+    // An upgrade has no name of its own: what it uses goes into the item it makes.
+    const name = type === 'ItemUpgrade' && typeof object.UpgradedItem === 'string' ? this.itemName(object.UpgradedItem) : nameOf(object);
     const base = { type, id: object.Id, name, skill };
     const kind: SourceKind = SOURCE_KINDS[type] ?? 'other';
 

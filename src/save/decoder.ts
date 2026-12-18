@@ -217,6 +217,8 @@ function parseWallet(payload: Uint8Array): Record<string, string> {
 }
 
 type Bank = DecodedSave['bank'];
+type BankLayout = NonNullable<Bank['layout']>;
+type BankTab = BankLayout['tabs'][number];
 
 /**
  * How each bank tab ends, after its tags:
@@ -226,31 +228,96 @@ type Bank = DecodedSave['bank'];
  */
 type TabTrailer = 'none' | 'icon';
 
+/** An item id written in full ("MelvorBase:Oak_Logs"), kept short like the rest of the planner. */
+function itemId(reader: Reader, label: string): string {
+  const id = reader.string();
+  if (!validId(id)) throw new SaveFormatError(`${label} has an invalid item id.`);
+  return shortId(id);
+}
+
+/**
+ * Each tab is the game's stack inventory (stack limits, then each stack's quantity, placeholder and lock flags and
+ * item), followed by the tab's label, the skills it collects (products flag, ingredients flag, tag) and its icon.
+ */
+function readBankTab(reader: Reader, trailer: TabTrailer): BankTab {
+  reader.take(14); // Stack limits: max stacks, min and max quantity, two combining flags.
+  const stacks: BankTab['stacks'] = [];
+  for (let index = reader.count(); index > 0; index--) {
+    const quantity = reader.i32();
+    const placeholder = reader.strictFlag('Bank placeholder');
+    const locked = reader.strictFlag('Bank lock');
+    stacks.push({ item: itemId(reader, 'A bank stack'), quantity: Math.max(0, quantity), placeholder, locked });
+  }
+  const label = reader.string().slice(0, 256);
+  const affinities: BankTab['affinities'] = [];
+  for (let index = reader.count(); index > 0; index--) {
+    const products = reader.strictFlag('Bank tab products');
+    const ingredients = reader.strictFlag('Bank tab ingredients');
+    const tag = reader.string();
+    if (!validId(tag)) throw new SaveFormatError('Bank tab skill is invalid.');
+    affinities.push({ tag: shortId(tag), products, ingredients });
+  }
+  let icon: string | null = null;
+  if (trailer === 'icon' && reader.strictFlag('Bank tab icon')) icon = itemId(reader, 'Bank tab icon');
+  return { label, icon, affinities, stacks };
+}
+
+/**
+ * Bank-wide settings that save version 34 writes after the tabs: locked items, each item's home tab, the custom
+ * order, items kept as placeholders, then the configuration-locked, auto-sort and automatic-placeholder switches
+ * and the sort order. The section must be read exactly or it is ignored.
+ */
+function readBankSettings(reader: Reader): BankLayout['settings'] {
+  const lockedItems: string[] = [];
+  for (let index = reader.count(); index > 0; index--) lockedItems.push(itemId(reader, 'A locked bank item'));
+  const itemTabs: Record<string, number> = {};
+  for (let index = reader.count(); index > 0; index--) {
+    const tab = reader.i32();
+    const item = itemId(reader, 'A bank item tab');
+    if (tab < 0 || tab > 255) throw new SaveFormatError('A bank item tab is out of range.');
+    itemTabs[item] = tab;
+  }
+  const customOrder: Record<string, number> = {};
+  for (let index = reader.count(); index > 0; index--) {
+    const order = reader.i32();
+    customOrder[itemId(reader, 'A bank sort entry')] = order;
+  }
+  const placeholderItems: string[] = [];
+  for (let index = reader.count(); index > 0; index--) placeholderItems.push(itemId(reader, 'A bank placeholder'));
+  const configurationLocked = reader.strictFlag('Bank configuration lock');
+  const autoSort = reader.strictFlag('Bank auto-sort');
+  const automaticPlaceholders = reader.strictFlag('Bank automatic placeholders');
+  const sorting = reader.i32();
+  if (sorting < -1 || sorting > 64) throw new SaveFormatError('Bank sort order is out of range.');
+  reader.expectEmpty('Bank settings');
+  return { lockedItems, itemTabs, customOrder, placeholderItems, configurationLocked, autoSort, automaticPlaceholders, sorting };
+}
+
 function parseInventoryLayout(payload: Uint8Array, trailer: TabTrailer): Bank {
   const reader = new Reader(payload);
-  reader.i32(); // Default tab
-  const tabs = reader.count();
-  const bank: Bank = { stacks: 0, tabs, items: {}, unknownTrailingBytes: 0 };
-  for (let tab = 0; tab < tabs; tab++) {
-    reader.take(14);
-    const stacks = reader.count();
-    bank.stacks += stacks;
-    for (let stack = 0; stack < stacks; stack++) {
-      const quantity = reader.i32();
-      reader.take(2);
-      const item = shortId(reader.string());
-      if (quantity > 0) bank.items[item] = (bank.items[item] ?? 0) + quantity;
-    }
-    reader.string(); // Tab label
-    for (let tags = reader.count(); tags > 0; tags--) {
-      reader.take(2);
-      reader.string();
-    }
-    if (trailer === 'icon' && reader.strictFlag('Bank tab icon')) {
-      if (!validId(reader.string())) throw new SaveFormatError('Bank tab icon is invalid.');
+  const newItemTab = reader.i32();
+  const tabCount = reader.count();
+  const tabs: BankTab[] = [];
+  for (let tab = 0; tab < tabCount; tab++) tabs.push(readBankTab(reader, trailer));
+
+  const bank: Bank = { stacks: 0, tabs: tabCount, items: {}, unknownTrailingBytes: 0 };
+  for (const tab of tabs) {
+    bank.stacks += tab.stacks.length;
+    for (const stack of tab.stacks) {
+      if (stack.quantity > 0) bank.items[stack.item] = (bank.items[stack.item] ?? 0) + stack.quantity;
     }
   }
-  bank.unknownTrailingBytes = reader.remaining();
+  let settings: BankLayout['settings'] = null;
+  const settingsStart = payload.length - reader.remaining();
+  if (reader.remaining() > 0) {
+    try {
+      settings = readBankSettings(new Reader(payload.subarray(settingsStart)));
+    } catch {
+      // A settings layout this decoder does not know yet: keep the tabs and report the bytes.
+    }
+  }
+  bank.unknownTrailingBytes = settings ? 0 : reader.remaining();
+  bank.layout = { newItemTab, tabs, settings };
   return bank;
 }
 

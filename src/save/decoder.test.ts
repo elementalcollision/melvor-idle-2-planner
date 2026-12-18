@@ -158,6 +158,59 @@ describe('save decoder', () => {
     }
   });
 
+  it('keeps the bank layout: tabs, skills, flags and the version 34 settings', () => {
+    const tab = (label: string, icon: string | null, stacks: [number, number, number, string][], tags: [number, number, string][]) => {
+      const writer = w().bytes(new Uint8Array(14)).i32(stacks.length);
+      for (const [quantity, placeholder, locked, item] of stacks) writer.i32(quantity).bytes([placeholder, locked]).string(item);
+      writer.string(label).i32(tags.length);
+      for (const [products, ingredients, tag] of tags) writer.bytes([products, ingredients]).string(tag);
+      return (icon ? writer.byte(1).string(icon) : writer.byte(0)).done();
+    };
+    const settings = w()
+      .i32(1).string('MelvorBase:Rune_Sword')
+      .i32(2).i32(0).string('MelvorBase:Oak_Logs').i32(1).string('MelvorBase:Rune_Sword')
+      .i32(1).i32(7).string('MelvorBase:Oak_Logs')
+      .i32(2).string('MelvorBase:Oak_Logs').string('MelvorBase:Shrimp')
+      .bytes([0, 1, 1]).i32(3)
+      .done();
+    const tabs = w().i32(1).i32(2)
+      .bytes(tab('Logs', 'MelvorBase:Oak_Logs', [[8, 1, 0, 'MelvorBase:Oak_Logs'], [0, 1, 0, 'MelvorBase:Shrimp']], [[1, 0, 'MelvorBase:Woodcutting']]))
+      .bytes(tab('Gear', null, [[1, 0, 1, 'MelvorBase:Rune_Sword']], []))
+      .done();
+    const read = (payload: Uint8Array) => parseDecompressedSave(buildSave([['MelvorBase:Bank', [['MelvorBase:Inventory', payload]]]])).bank;
+
+    const bank = read(new Uint8Array([...tabs, ...settings]));
+    expect(bank).toMatchObject({ tabs: 2, stacks: 3, items: { Oak_Logs: 8, Rune_Sword: 1 }, unknownTrailingBytes: 0 });
+    expect(bank.layout).toEqual({
+      newItemTab: 1,
+      tabs: [
+        { label: 'Logs', icon: 'Oak_Logs', affinities: [{ tag: 'Woodcutting', products: true, ingredients: false }], stacks: [
+          { item: 'Oak_Logs', quantity: 8, placeholder: true, locked: false },
+          { item: 'Shrimp', quantity: 0, placeholder: true, locked: false },
+        ] },
+        { label: 'Gear', icon: null, affinities: [], stacks: [{ item: 'Rune_Sword', quantity: 1, placeholder: false, locked: true }] },
+      ],
+      settings: {
+        lockedItems: ['Rune_Sword'],
+        itemTabs: { Oak_Logs: 0, Rune_Sword: 1 },
+        customOrder: { Oak_Logs: 7 },
+        placeholderItems: ['Oak_Logs', 'Shrimp'],
+        configurationLocked: false,
+        autoSort: true,
+        automaticPlaceholders: true,
+        sorting: 3,
+      },
+    });
+    expect(decodedSaveSchema.shape.bank.parse(bank)).toEqual(bank);
+
+    // Settings in a layout this decoder does not know: the tabs still count, the bytes are reported.
+    const odd = read(new Uint8Array([...tabs, 9, 9, 9]));
+    expect(odd.items).toEqual({ Oak_Logs: 8, Rune_Sword: 1 });
+    expect(odd.layout?.tabs).toHaveLength(2);
+    expect(odd.layout?.settings).toBeNull();
+    expect(odd.unknownTrailingBytes).toBe(3);
+  });
+
   it('records a component whose layout changed instead of rejecting the save', () => {
     const save = parseDecompressedSave(
       buildSave(
@@ -324,6 +377,15 @@ describe.runIf(localSaves.length > 0)('local game saves', () => {
     expect(decodedSaveSchema.parse(save)).toEqual(save);
     expect(save.skills.length).toBeGreaterThan(20);
     expect(Object.keys(save.bank.items).length).toBeGreaterThan(0);
+    // The whole bank layout is read: every tab and stack, and from version 34 the settings after them.
+    const layout = save.bank.layout!;
+    expect(layout.tabs).toHaveLength(save.bank.tabs);
+    expect(layout.tabs.reduce((sum, tab) => sum + tab.stacks.length, 0)).toBe(save.bank.stacks);
+    if (save.version >= 34) {
+      expect(save.bank.unknownTrailingBytes).toBe(0);
+      expect(layout.settings).not.toBeNull();
+      for (const tab of Object.values(layout.settings!.itemTabs)) expect(tab).toBeLessThan(layout.tabs.length);
+    }
 
     // The browser path uses brotli-wasm's streaming API; its Node build is CommonJS.
     const { createRequire } = await import('node:module');

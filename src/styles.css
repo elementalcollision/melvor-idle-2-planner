@@ -627,8 +627,8 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .settings-section > .secondary-button { gap: 6px; margin-top: 10px; }
 
 /* Progress views: Next steps, Quests, Mastery Guild, Item sources, Hunting journal */
-:is(.advisor-view, .quests-view, .guild-view, .item-sources-view, .hunting-view) .settings-section { max-width: none; }
-:is(.advisor-view, .quests-view, .guild-view, .item-sources-view, .hunting-view) .settings-section-heading { margin-bottom: 12px; }
+:is(.advisor-view, .quests-view, .guild-view, .item-sources-view, .hunting-view, .bank-view) .settings-section { max-width: none; }
+:is(.advisor-view, .quests-view, .guild-view, .item-sources-view, .hunting-view, .bank-view) .settings-section-heading { margin-bottom: 12px; }
 .adv-filter { grid-template-columns: repeat(3, minmax(0, 120px)); width: max-content; max-width: 100%; }
 .adv-or { color: var(--muted); font-style: normal; font-size: 10px; }
 .adv-progress { position: relative; display: inline-block; width: 100%; min-width: 60px; height: 6px; overflow: hidden; background: var(--line); vertical-align: middle; }
@@ -1320,4 +1320,69 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
   .cbt-slot:has(.cbt-slot-icon) > span { align-self: center; }
   .cbt-slot:has(.cbt-slot-icon) > strong { grid-column: 1 / -1; }
   .cbt-slot-icon { grid-row: 1; width: 22px; height: 22px; }
+}
+
+/* Bank */
+.bank-headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 10px; color: var(--soft); font-size: 13px; }
+.bank-headline strong { color: var(--text); font: 500 26px var(--mono); }
+.bank-free { margin-left: auto; color: var(--good); font: 500 12px var(--mono); }
+.bank-free.low { color: var(--warn); }
+.bank-meter { display: flex; height: 14px; overflow: hidden; background: #111411; border: 1px solid #2e352e; }
+.bank-meter > span { flex: none; height: 100%; }
+.bank-meter-holding { background: var(--lime-dim); }
+.bank-meter-empty { background: repeating-linear-gradient(135deg, #8a5c3a 0 3px, #5a3e2a 3px 6px); }
+.bank-meter-free { background: #232923; }
+.bank-meter-buyable { background: transparent; outline: 1px dashed var(--teal); outline-offset: -2px; }
+.bank-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; padding: 0; list-style: none; color: var(--soft); font-size: 10px; }
+.bank-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.bank-legend li::before { content: ""; width: 10px; height: 10px; }
+.bank-legend .holding::before { background: var(--lime-dim); }
+.bank-legend .empty::before { background: repeating-linear-gradient(135deg, #8a5c3a 0 3px, #5a3e2a 3px 6px); }
+.bank-legend .free::before { background: #232923; border: 1px solid #3a4239; }
+.bank-legend .buyable::before { border: 1px dashed var(--teal); }
+.bank-settings { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+.bank-settings strong { color: var(--text); font-weight: 600; }
+.bank-alpha { color: var(--muted); }
+.bank-upgrades .adv-list, .bank-locked .adv-list { margin-top: 10px; }
+.bank-upgrades .adv-list > li { gap: 2px; padding: 8px 0; }
+.bank-upgrades .adv-list small, .bank-locked .adv-list small { font-size: 10px; line-height: 1.45; }
+.bank-upgrades .adv-row-heading > span:not(.level-chip) { color: var(--lime); font-family: var(--mono); }
+.bank-locked, .bank-verdict { margin-top: 10px; }
+.bank-locked > summary, .bank-verdict > summary { color: var(--soft); font-size: 11px; cursor: pointer; }
+.bank-verdict > summary strong { color: var(--text); font-family: var(--mono); }
+.bank-verdict .adv-inline-list { max-height: 240px; overflow-y: auto; }
+.bank-verdict .adv-inline-list li { display: grid; gap: 1px; }
+.bank-verdict .adv-inline-list small { padding-left: 26px; font-size: 10px; }
+.bank-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 10px 0 8px; }
+.bank-roles { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; background: #111411; border: 1px solid #2e352e; }
+.bank-roles button { min-height: 29px; padding: 0 8px; color: #8d978b; background: transparent; border: 1px solid transparent; font-size: 10px; cursor: pointer; }
+.bank-roles button:hover { color: #dce2d7; }
+.bank-roles button.selected { color: var(--lime); background: #22291d; border-color: #3a4630; }
+.bank-roles small { margin-left: 3px; color: var(--muted); font-family: var(--mono); }
+.bank-search { flex: 1 1 220px; height: 37px; }
+.bank-entries { margin: 0; padding: 0; list-style: none; }
+.bank-entry { display: grid; grid-template-columns: minmax(0, 1.3fr) 104px minmax(0, 1.5fr) 72px; gap: 10px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--line); font-size: 11px; }
+.bank-entry:first-child { border-top: 0; }
+.bank-entry-name { display: grid; gap: 2px; min-width: 0; }
+.bank-entry-name small { color: var(--muted); font-size: 10px; }
+.bank-entry-role { color: var(--muted); font: 9px var(--mono); text-transform: uppercase; }
+.bank-entry.sell .bank-entry-role { color: var(--warn); }
+.bank-entry.now .bank-entry-role, .bank-entry.quest .bank-entry-role, .bank-entry.key .bank-entry-role { color: var(--good); }
+.bank-entry-reason { color: var(--soft); }
+.bank-entry-value { color: var(--text); font: 500 11px var(--mono); text-align: right; white-space: nowrap; }
+.bank-tab-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.bank-tab-list > li { display: grid; gap: 5px; align-content: start; padding: 10px 12px; background: #151a14; border: 1px solid #2a3129; font-size: 11px; }
+.bank-tab-name { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; color: var(--text); font-weight: 600; }
+.bank-tab-name small { color: var(--teal); font: 9px var(--mono); font-weight: 400; }
+.bank-tab-skills { display: flex; flex-wrap: wrap; gap: 4px; }
+.bank-tab-skills > span { padding: 2px 6px; color: var(--soft); background: #1d231c; border: 1px solid #2e352e; font-size: 10px; }
+.bank-tab-skills > span small { margin-left: 4px; color: var(--muted); }
+.bank-tab-skills > small { color: var(--muted); }
+.bank-tab-counts { color: var(--muted); font-size: 10px; }
+@media (max-width: 760px) {
+  .bank-entry { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; }
+  .bank-entry-role { grid-column: 1; grid-row: 2; }
+  .bank-entry-reason { grid-column: 1 / -1; }
+  .bank-entry-value { grid-column: 2; grid-row: 1; }
+  .bank-free { margin-left: 0; flex-basis: 100%; }
 }

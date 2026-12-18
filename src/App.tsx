@@ -48,6 +48,7 @@ const GameDatabaseView = lazy(() => import('./components/GameDatabaseView'));
 const ActionComparisonView = lazy(() => import('./components/ActionComparisonView'));
 const ProgressionPlansView = lazy(() => import('./components/ProgressionPlansView'));
 const UnlocksView = lazy(() => import('./components/UnlocksView'));
+const BankView = lazy(() => import('./components/BankView'));
 const AdvisorView = lazy(() => import('./components/AdvisorView'));
 const QuestsView = lazy(() => import('./components/QuestsView'));
 const MasteryGuildView = lazy(() => import('./components/MasteryGuildView'));
@@ -792,6 +793,9 @@ function App() {
             onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
         </Suspense> : activeView === 'unlocks' ? <Suspense fallback={<p className="content-wrap" role="status">Loading unlocks…</p>}>
           <UnlocksView save={importedSave} gameData={gameData.active} onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')} />
+        </Suspense> : activeView === 'bank' ? <Suspense fallback={<p className="content-wrap" role="status">Loading your bank…</p>}>
+          <BankView save={importedSave} gameData={gameData.active} onImportSave={() => setSaveImportOpen(true)} onOpenSettings={() => setActiveView('settings')}
+            onOpenItem={(id) => { setSourceItem(id); setActiveView('items'); }} />
         </Suspense> : activeView === 'comparison' ? <Suspense fallback={<p className="content-wrap" role="status">Loading action comparison…</p>}>
           <ActionComparisonView save={importedSave} inventoryOverrides={inventoryOverrides} formatDuration={formatDuration} />
         </Suspense> : activeView === 'database' ? <Suspense fallback={<p className="content-wrap" role="status">Loading game database…</p>}>
