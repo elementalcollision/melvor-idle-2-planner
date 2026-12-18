@@ -7,6 +7,7 @@ import { gameDataStore } from '../gamedata/store.ts';
 import type { CombatRates } from '../gamedata/combat-tasks.ts';
 import { acquireTimes, analyze, catalog, CombatSession, detail, overview } from './engine.ts';
 import { guildRates } from './guild-rates.ts';
+import { adviceTimes } from './advice-times.ts';
 import { questTimes } from './quest-times.ts';
 import type { WorkerRequest, WorkerResponse } from './protocol.ts';
 
@@ -18,6 +19,12 @@ let rates: { session: CombatSession; value: CombatRates } | null = null;
 let queue: Promise<void> = Promise.resolve();
 
 const post = (message: WorkerResponse) => self.postMessage(message);
+
+/** The session's fight rates for guild tasks and combat levels, worked out once per session. */
+function combatRates(current: CombatSession): CombatRates {
+  if (rates?.session !== current) rates = { session: current, value: guildRates(current) };
+  return rates.value;
+}
 
 async function handle(message: WorkerRequest) {
   const { id } = message;
@@ -51,8 +58,10 @@ async function handle(message: WorkerRequest) {
         post({ id, type: 'result', result: acquireTimes(current, message.items, message.count) });
         break;
       case 'guildRates':
-        if (rates?.session !== current) rates = { session: current, value: guildRates(current) };
-        post({ id, type: 'result', result: rates.value });
+        post({ id, type: 'result', result: combatRates(current) });
+        break;
+      case 'adviceTimes':
+        post({ id, type: 'result', result: adviceTimes(current, message.combat ? combatRates(current) : null) });
         break;
     }
   } catch (error) {

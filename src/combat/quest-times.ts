@@ -14,6 +14,8 @@ export interface PartTime {
   how: string;
   /** The way timed is not open to you yet: a recipe above your level, a locked source. */
   locked: boolean;
+  /** The time leaves out getting materials beyond what the bank holds, so the real time is longer. */
+  materials?: boolean;
 }
 
 export interface QuestTiming {
@@ -35,7 +37,7 @@ export const costKey = (step: string, task: string, item: string) => `${step}/${
 const whole = (value: number) => Math.round(value).toLocaleString('en-US');
 
 /** `count` more of an item by its quickest open source. */
-function itemTime(session: CombatSession, item: string, count: number): PartTime {
+export function itemTime(session: CombatSession, item: string, count: number): PartTime {
   const sources = session.acquirer.sources(item, count);
   let best: (typeof sources)[number] | null = null;
   for (const source of sources) {
@@ -48,22 +50,29 @@ function itemTime(session: CombatSession, item: string, count: number): PartTime
   return { hours: null, how: sources[0]?.how ?? 'No known source', locked: false };
 }
 
+/** `count` more kills of an enemy, or runs of a dungeon, with your best saved loadout. */
+export function fightTime(session: CombatSession, kind: 'enemy' | 'dungeon', id: string, count: number): PartTime {
+  const dungeon = kind === 'dungeon';
+  const perHour = session.rate(kind, shortId(id));
+  if (perHour <= 0) return { hours: null, how: dungeon ? 'Your loadouts cannot clear it' : 'Your loadouts cannot beat it', locked: false };
+  return { hours: count / perHour, how: `${whole(perHour)} ${dungeon ? 'runs' : 'kills'} an hour with your best loadout`, locked: false };
+}
+
+/** `count` more completions of an Agility course, by its quickest path. */
+export function courseTime(session: CombatSession, id: string, count: number): PartTime {
+  const rate = session.actionRate('AgilityCourse', shortId(id), 'Agility');
+  if (!rate || !(rate.actions > 0)) return { hours: null, how: 'No rate for this course', locked: false };
+  return { hours: count / rate.actions, how: `Its quickest path, ${whole(rate.actions)} runs an hour`, locked: false };
+}
+
 function goalTime(session: CombatSession, goal: QuestGoal, remaining: number): PartTime {
   const type = goalType(goal.goal);
   const data = goal.goal.Data ?? {};
   const target = goal.target ? shortId(goal.target.ref) : null;
   if (type === 'ActionGainItem' && goal.target?.field === 'Item' && target) return itemTime(session, target, remaining);
-  if ((type === 'CombatKillEnemy' && goal.target?.field === 'Enemy' && target) || (type === 'CompleteDungeon' && target)) {
-    const dungeon = type === 'CompleteDungeon';
-    const perHour = session.rate(dungeon ? 'dungeon' : 'enemy', target);
-    if (perHour <= 0) return { hours: null, how: dungeon ? 'Your loadouts cannot clear it' : 'Your loadouts cannot beat it', locked: false };
-    return { hours: remaining / perHour, how: `${whole(perHour)} ${dungeon ? 'runs' : 'kills'} an hour with your best loadout`, locked: false };
-  }
-  if (type === 'AgilityCompleteCourse' && target) {
-    const rate = session.actionRate('AgilityCourse', target, 'Agility');
-    if (!rate || !(rate.actions > 0)) return { hours: null, how: 'No rate for this course', locked: false };
-    return { hours: remaining / rate.actions, how: `Its quickest path, ${whole(rate.actions)} runs an hour`, locked: false };
-  }
+  if (type === 'CombatKillEnemy' && goal.target?.field === 'Enemy' && target) return fightTime(session, 'enemy', target, remaining);
+  if (type === 'CompleteDungeon' && target) return fightTime(session, 'dungeon', target, remaining);
+  if (type === 'AgilityCompleteCourse' && target) return courseTime(session, target, remaining);
   // Skill goals: the skill (of those the goal type could be) whose open recipe gets there soonest.
   let best: { seconds: number; blocked: string | null; how: string } | null = null;
   for (const entity of goalSkills(type)) {
