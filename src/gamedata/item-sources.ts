@@ -221,7 +221,10 @@ export class ItemIndex {
 
     if (type === 'ItemUpgrade' && typeof object.UpgradedItem === 'string') {
       const quantity = typeof object.QuantityPerUpgrade === 'number' ? object.QuantityPerUpgrade : 1;
-      this.addSource(object.UpgradedItem, { ...base, kind: 'upgrade', quantity: String(quantity), chance: 1, requirements: this.requirementsOf(type, object) });
+      // An upgrade has no name of its own (its id is the upgraded item's); name it by what it upgrades.
+      const roots = (Array.isArray(object.RootItems) ? object.RootItems : []).filter((root): root is string => typeof root === 'string');
+      const from = roots.length > 0 ? roots.map((root) => this.itemName(root)).join(' or ') : name;
+      this.addSource(object.UpgradedItem, { ...base, name: from, kind: 'upgrade', quantity: String(quantity), chance: 1, requirements: this.requirementsOf(type, object) });
     }
 
     const visit = (value: unknown, field: string | null, mode: 'source' | 'use' | null, detail: string | null, tableChance: number) => {
