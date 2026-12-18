@@ -1,8 +1,10 @@
-import { Network, PackageSearch, Search } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Network, PackageSearch, Search, Timer } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { combatData } from '../combat/data';
+import type { ItemTiming } from '../combat/engine';
 import { familyLadder, familyOf, findFamilies, itemFamilies } from '../combat/families';
 import { combatProfile } from '../combat/profile';
+import { CancelledError } from '../combat/protocol';
 import { itemIndex, rankedSources, timesFound } from '../gamedata/item-sources';
 import { typeLabel } from '../gamedata/quests';
 import { ProgressContext, shortId } from '../gamedata/requirements';
@@ -10,10 +12,41 @@ import type { StoredGameData } from '../gamedata/store';
 import type { DecodedSave } from '../schemas/save';
 import { FamilyMap } from './FamilyMap';
 import { GameIcon } from './GameIcon';
-import { SetupPanel, SourceList } from './progress-ui';
+import { fastestSource, SetupPanel, SourceList, timeText } from './progress-ui';
+import { useCombatClient } from './use-combat-client';
 
 /** Item Sources shows a family ladder for a route detail of "family:<key>". */
 const FAMILY_PREFIX = 'family:';
+
+/** The most the "How many?" box takes. */
+const MAX_COUNT = 1_000_000;
+
+/** How long getting more of the shown items takes, worked out in the combat worker from your own rates and bank. */
+function useItemTimings(save: DecodedSave | null, dataId: string | null, items: string[], count: number) {
+  const client = useCombatClient();
+  const itemsKey = items.join(',');
+  const key = `${itemsKey}|${count}`;
+  const [state, setState] = useState<{ save: DecodedSave; key: string; timings: Record<string, ItemTiming> | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!dataId || !save || !itemsKey) return;
+    let live = true;
+    // Typing in the "How many?" box asks once it settles, not on every key.
+    const timer = window.setTimeout(() => {
+      client.request('acquire', dataId, save, { items: itemsKey.split(','), count })
+        .then((timings) => { if (live) setState({ save, key: `${itemsKey}|${count}`, timings, error: null }); })
+        .catch((reason: unknown) => {
+          if (live && !(reason instanceof CancelledError)) setState({ save, key: `${itemsKey}|${count}`, timings: null, error: reason instanceof Error ? reason.message : String(reason) });
+        });
+    }, 150);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [client, dataId, save, itemsKey, count]);
+  const current = state?.save === save && state.key === key;
+  return {
+    timings: current ? state.timings : null,
+    error: current ? state.error : null,
+    pending: !!save && !!dataId && items.length > 0 && !current,
+  };
+}
 
 interface ItemSourcesViewProps {
   save: DecodedSave | null;
@@ -48,8 +81,25 @@ function ItemSourcesView({ save, gameData, item, onSelectItem, onImportSave, onO
   const selected = item && !familyKey ? shortId(item) : null;
   const selectedFamily = selected ? familyOf(families, selected) : undefined;
   const ladder = family && profile ? familyLadder(family, profile.levels) : null;
-  const sourceOf = (id: string) => (index && context ? rankedSources(index, id, context)[0] : undefined);
   const openFamily = (key: string, from: string | null) => { setFromItem(from); onSelectItem(`${FAMILY_PREFIX}${key}`); setQuery(''); };
+  // The "How many?" box starts at one for each item.
+  const [countEntry, setCountEntry] = useState<{ item: string | null; text: string }>({ item: null, text: '1' });
+  const countText = countEntry.item === selected ? countEntry.text : '1';
+  const setCountText = (text: string) => setCountEntry({ item: selected, text });
+  const count = Math.min(MAX_COUNT, Math.max(1, Math.floor(Number(countText)) || 1));
+  const timedItems = useMemo(() => (selected ? [selected] : family ? family.members.map((member) => member.item) : []), [selected, family]);
+  const { timings, error: timingError, pending: timingPending } = useItemTimings(save, gameData?.id ?? null, timedItems, selected ? count : 1);
+  const timing = selected ? timings?.[selected] : undefined;
+  const timingByKey = useMemo(() => (timing ? Object.fromEntries(timing.sources.map((entry) => [entry.key, entry])) : undefined), [timing]);
+  const fastest = timing ? fastestSource(timing.sources) : null;
+  const timedCount = timing ? timing.sources.filter((entry) => entry.hours !== null && entry.status !== 'locked').length : 0;
+  // On a ladder, a card for something you do not have names the quickest way to get it once the times are in.
+  const sourceOf = (id: string) => {
+    if (!index || !context) return undefined;
+    const all = rankedSources(index, id, context);
+    const quickest = timings?.[id]?.owned ? null : timings?.[id]?.next.source;
+    return (quickest && all.find((source) => source.type === quickest.type && source.id === quickest.id)) ?? all[0];
+  };
   const sources = index && context && selected ? rankedSources(index, selected, context) : [];
   const uses = index && selected ? index.uses(selected) : [];
   const found = context && selected ? timesFound(context, selected) : undefined;
@@ -95,8 +145,26 @@ function ItemSourcesView({ save, gameData, item, onSelectItem, onImportSave, onO
           </button>
         </p>}
         <section className="settings-section" aria-labelledby="item-sources-title">
-          <div className="settings-section-heading"><h2 id="item-sources-title">How to get it</h2></div>
-          <SourceList sources={sources} limit={40} onOpenItem={onSelectItem} />
+          <div className="settings-section-heading item-sources-heading">
+            <h2 id="item-sources-title">How to get it</h2>
+            {sources.length > 0 && <label className="item-count">
+              How many?
+              <input type="number" min={1} max={MAX_COUNT} step={1} inputMode="numeric" value={countText}
+                onChange={(event) => setCountText(event.target.value)} onBlur={() => setCountText(String(count))} />
+            </label>}
+          </div>
+          {sources.length > 0 && <p className="item-time-summary" aria-live="polite">
+            <Timer size={14} aria-hidden="true" />
+            {timingError ? <span>Times could not be worked out: {timingError}</span>
+              : timingPending || !timing ? <span>Working out how long each way takes you…</span>
+                : fastest ? <span>
+                  {count === 1 ? 'One more' : `${count.toLocaleString()} more`} {fastest.hours! <= 0 ? 'right now' : <>in about <strong>{timeText(fastest.hours!)}</strong></>}: {fastest.how}.
+                </span>
+                  : <span>None of the ways open to you can be timed yet.</span>}
+          </p>}
+          <SourceList sources={sources} limit={40} onOpenItem={onSelectItem} timing={timingByKey} count={count}
+            fastest={fastest && timedCount > 1 ? fastest.key : null} />
+          {timing && <p className="item-time-note">Times use your best saved loadouts for fights, and your tools and bonuses for skills; what your bank already holds counts first.</p>}
         </section>
         <section className="settings-section" aria-labelledby="item-uses-title">
           <div className="settings-section-heading"><h2 id="item-uses-title">What uses it</h2></div>
@@ -108,7 +176,7 @@ function ItemSourcesView({ save, gameData, item, onSelectItem, onImportSave, onO
         </section>
       </>}
       {ladder && profile && <FamilyMap key={ladder.family.key} ladder={ladder} levels={profile.levels} owned={profile.owned} sourceOf={sourceOf}
-        selected={fromItem} onOpenItem={(id) => { onSelectItem(id); setQuery(''); }} />}
+        timeOf={(id) => timings?.[id]?.next} selected={fromItem} onOpenItem={(id) => { onSelectItem(id); setQuery(''); }} />}
       {familyKey && !family && <p className="unlock-empty">This game data has no such family of gear.</p>}
       {!selected && !familyKey && <p className="unlock-empty">Search for an item, or a kind of gear such as “bow” or “platebody” to see all of it by level.</p>}
     </SetupPanel>

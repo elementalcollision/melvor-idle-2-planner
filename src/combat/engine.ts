@@ -2,11 +2,13 @@
 // loadout from what you own, from what you could farm soon and from everything (best in slot), and what to get
 // or level next. Runs in a worker (worker.ts); everything in and out is plain data.
 
-import type { GameDataPackage } from '../gamedata/game-data.ts';
+import { actionTotals, bonusesFor, collectBonuses, type ActiveBonus } from '../gamedata/bonuses.ts';
+import type { GameDataPackage, GameObject } from '../gamedata/game-data.ts';
 import { evaluateRequirements, ProgressContext } from '../gamedata/requirements.ts';
+import { actionRate, perHour, RECIPE_TYPES, recipeScope, skillRecipes, type SkillRecipe } from '../gamedata/skill-rates.ts';
 import type { DecodedSave } from '../schemas/save.ts';
-import { Acquirer, type Acquisition } from './acquire.ts';
-import { combatData, type AreaDef, type CombatData, type Requirements } from './data.ts';
+import { Acquirer, type Acquisition, type ActionRateFinder, type SourceTiming } from './acquire.ts';
+import { combatData, short, type AreaDef, type CombatData, type Requirements } from './data.ts';
 import { estimate, eventCount, goalValue, type Estimate, type Goal, type Preference } from './estimate.ts';
 import { itemValue } from './loot.ts';
 import type { FightContext, Setup } from './fighter.ts';
@@ -171,6 +173,9 @@ export class CombatSession {
   readonly context: ProgressContext;
   private readonly otherMemo = new Map<string, boolean>();
   private readonly rateMemo = new Map<string, number>();
+  private readonly actionMemo = new Map<string, ReturnType<ActionRateFinder>>();
+  private readonly recipeMemo = new Map<string, SkillRecipe[]>();
+  private bonusMemo: ActiveBonus[] | null = null;
   private readonly detailSearchers = new Map<string, Searcher>();
   private runeMemo: Set<string> | null = null;
 
@@ -247,9 +252,39 @@ export class CombatSession {
     return rate;
   }
 
+  /** A skill action's rates with the player's tools and bonuses, for working out gathering and Thieving times. */
+  actionRate(type: string, id: string, skillName: string | null = null): ReturnType<ActionRateFinder> {
+    const key = `${type}:${id}:${skillName ?? ''}`;
+    if (this.actionMemo.has(key)) return this.actionMemo.get(key) ?? null;
+    let result: ReturnType<ActionRateFinder> = null;
+    // Several skills share ArtisanRecipe, so the source's own skill picks the one. An Agility course's rewards come
+    // with each completion of any of its paths, so the course is timed by its quickest path.
+    const course = type === 'AgilityCourse';
+    const skill = course ? 'Agility'
+      : skillName && RECIPE_TYPES[skillName] === type ? skillName : Object.entries(RECIPE_TYPES).find(([, recipeType]) => recipeType === type)?.[0];
+    if (skill) {
+      const entity = `MelvorBase:${skill}`;
+      let recipes = this.recipeMemo.get(entity);
+      if (!recipes) this.recipeMemo.set(entity, recipes = skillRecipes(this.context, entity));
+      this.bonusMemo ??= collectBonuses(this.context);
+      const all = bonusesFor(this.bonusMemo, entity);
+      for (const recipe of recipes.filter((entry) => (course ? entry.extra?.course === short(id) : entry.id === short(id)))) {
+        const rate = actionRate(recipe, actionTotals(all, recipeScope(recipe)));
+        if (!rate || !(rate.seconds > 0) || rate.output) continue;
+        const hourly = perHour(rate);
+        if (!result || hourly.actions > result.actions) {
+          result = { actions: hourly.actions, products: course ? 0 : hourly.products, product: course ? null : mainProductItem(recipe.object) };
+        }
+      }
+    }
+    this.actionMemo.set(key, result);
+    return result;
+  }
+
   private acquirerMemo: Acquirer | null = null;
   get acquirer(): Acquirer {
-    this.acquirerMemo ??= new Acquirer(this.gameData, this.context, this.profile.owned, this.profile.gold, (kind, id) => this.rate(kind, id));
+    this.acquirerMemo ??= new Acquirer(this.gameData, this.context, this.profile.owned, this.profile.gold,
+      (kind, id) => this.rate(kind, id), (type, id, skill) => this.actionRate(type, id, skill));
     return this.acquirerMemo;
   }
 
@@ -784,4 +819,42 @@ export function catalog(session: CombatSession): Catalog {
     loadouts: session.ownLoadouts().map(({ key, title }) => ({ key, title })),
     slayerTasks: Object.entries(session.profile.slayerTasks).map(([enemy, task]) => ({ enemy, master: session.context.name('SlayerMaster', task.master), done: task.done, total: task.total })),
   };
+}
+
+/** The item a skill recipe makes first: its Product, or the first of its Products. */
+function mainProductItem(recipe: GameObject): string | null {
+  const product = recipe.Product && typeof recipe.Product === 'object' ? (recipe.Product as { Item?: unknown }).Item : undefined;
+  const first = Array.isArray(recipe.Products) ? (recipe.Products[0] as { Item?: unknown } | undefined)?.Item : undefined;
+  return short(product ?? first) || null;
+}
+
+// ---- Time to get items ------------------------------------------------------------------------------------------
+
+export interface ItemTiming {
+  item: string;
+  /** How many the bank holds now. */
+  owned: number;
+  /** The quickest way to one more than the bank holds. */
+  next: Acquisition;
+  /** How many more `sources` are timed for. */
+  count: number;
+  /** Every source, in the order Item sources lists them, each with how long `count` more take from it. */
+  sources: SourceTiming[];
+}
+
+/** At most this many items are timed per request: a gear family's ladder fits, a whole bank does not. */
+const MAX_TIMED_ITEMS = 80;
+
+/**
+ * How long the player would take to get more of each item, from every source, with their own kill rates, tools and
+ * bonuses: `count` more from each source, and one more by the quickest way.
+ */
+export function acquireTimes(session: CombatSession, items: string[], count = 1): Record<string, ItemTiming> {
+  const out: Record<string, ItemTiming> = {};
+  const want = Math.max(1, Math.round(Number.isFinite(count) ? count : 1));
+  for (const item of [...new Set(items.map(short))].slice(0, MAX_TIMED_ITEMS)) {
+    if (!item) continue;
+    out[item] = { item, owned: session.profile.owned[item] ?? 0, next: session.acquirer.get(item, 0, true), count: want, sources: session.acquirer.sources(item, want) };
+  }
+  return out;
 }
