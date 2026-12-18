@@ -5,7 +5,7 @@
 import type { GameDataPackage } from '../gamedata/game-data.ts';
 import { gameDataStore } from '../gamedata/store.ts';
 import type { CombatRates } from '../gamedata/combat-tasks.ts';
-import { analyze, catalog, CombatSession, detail, overview } from './engine.ts';
+import { acquireTimes, analyze, catalog, CombatSession, detail, overview } from './engine.ts';
 import { guildRates } from './guild-rates.ts';
 import type { WorkerRequest, WorkerResponse } from './protocol.ts';
 
@@ -42,6 +42,9 @@ async function handle(message: WorkerRequest) {
         break;
       case 'overview':
         post({ id, type: 'result', result: overview(current, message.tab, message.options) });
+        break;
+      case 'acquire':
+        post({ id, type: 'result', result: acquireTimes(current, message.items, message.count) });
         break;
       case 'guildRates':
         if (rates?.session !== current) rates = { session: current, value: guildRates(current) };

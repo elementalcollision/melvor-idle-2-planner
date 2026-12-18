@@ -3,7 +3,8 @@
 
 import { Check, CircleHelp, X } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { RankedSource } from '../gamedata/item-sources';
+import type { SourceTiming } from '../combat/acquire';
+import { sourceKey, type RankedSource } from '../gamedata/item-sources';
 import type { CheckStatus, RequirementCheck, RequirementGroup } from '../gamedata/requirements';
 
 export const statusIcon: Record<CheckStatus, typeof Check> = { met: Check, unmet: X, unknown: CircleHelp };
@@ -50,13 +51,48 @@ export const kindLabel: Record<RankedSource['kind'], string> = {
   shop: 'Shop', quest: 'Quest', upgrade: 'Upgrade', other: 'Other',
 };
 
-export function SourceList({ sources, limit = 5, onOpenItem }: { sources: RankedSource[]; limit?: number; onOpenItem?: (id: string) => void }) {
+/** How long one takes, for a source list: "now", "12 s", "1 h 4 min". */
+export function timeText(hours: number): string {
+  return hours <= 0 ? 'now' : formatHours(hours * 3_600_000);
+}
+
+/** The time cell of a source: how long the wanted number take from it, or why it cannot be timed. */
+function SourceTime({ timing, fastest, count }: { timing: SourceTiming | undefined; fastest: boolean; count: number }) {
+  if (!timing) return <span className="adv-source-time" />;
+  if (timing.hours === null) {
+    return <span className="adv-source-time unknown" title={timing.how}>{timing.status === 'locked' ? '' : timing.blocker ?? '—'}</span>;
+  }
+  return <span className={`adv-source-time${fastest ? ' fastest' : ''}`} title={timing.how}>
+    {fastest && <em>Fastest</em>}<strong>{timeText(timing.hours)}</strong>{timing.hours > 0 && <small>{count === 1 ? ' each' : ` for ${count.toLocaleString()}`}</small>}
+  </span>;
+}
+
+/** The quickest open source that can be timed; null when none can. */
+export function fastestSource(timings: SourceTiming[]): SourceTiming | null {
+  const timed = timings.filter((timing) => timing.hours !== null && timing.status !== 'locked');
+  if (timed.length === 0) return null;
+  return timed.reduce((best, timing) => (timing.hours! < best.hours! ? timing : best));
+}
+
+/**
+ * An item's sources with whether you can use them. With `timing` (from the combat worker's acquirer), each also says how
+ * long `count` more take you from it, and `fastest` marks the quickest.
+ */
+export function SourceList({ sources, limit = 5, onOpenItem, timing, fastest, count = 1 }: {
+  sources: RankedSource[];
+  limit?: number;
+  onOpenItem?: (id: string) => void;
+  timing?: Record<string, SourceTiming>;
+  fastest?: string | null;
+  count?: number;
+}) {
   if (sources.length === 0) return <p className="unlock-empty">The game data lists no way to get this.</p>;
-  return <ul className="adv-sources">
+  return <ul className={timing ? 'adv-sources timed' : 'adv-sources'}>
     {sources.slice(0, limit).map((source) => {
       const Icon = statusIcon[source.access.status];
       const blockers = source.access.groups.filter((group) => group.status !== 'met').flatMap((group) => group.options.slice(0, 1));
-      return <li key={`${source.type}:${source.id}:${source.detail ?? ''}`} className={source.access.status}>
+      const key = sourceKey(source);
+      return <li key={key} className={source.access.status}>
         <span className="adv-source-kind">{kindLabel[source.kind]}</span>
         <span className="adv-source-main">
           {source.kind === 'chest' && onOpenItem
@@ -70,6 +106,7 @@ export function SourceList({ sources, limit = 5, onOpenItem }: { sources: Ranked
           <Icon size={12} aria-label={statusText[source.access.status]} />
           {source.access.status === 'met' ? 'available' : blockers.map((check) => check.note ? `${check.label} (${check.note})` : check.label).join('; ')}
         </span>
+        {timing && <SourceTime timing={timing[key]} fastest={fastest === key} count={count} />}
       </li>;
     })}
     {sources.length > limit && <li className="adv-more">…and {sources.length - limit} more</li>}

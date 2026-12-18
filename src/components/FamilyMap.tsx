@@ -1,9 +1,10 @@
 import { Check, Lock } from 'lucide-react';
 import { Fragment, useState } from 'react';
+import type { Acquisition } from '../combat/acquire';
 import type { FamilyLadder, FamilyMember } from '../combat/families';
 import type { RankedSource } from '../gamedata/item-sources';
 import { GameIcon } from './GameIcon';
-import { formatChance, kindLabel } from './progress-ui';
+import { formatChance, kindLabel, timeText } from './progress-ui';
 
 /** Which way of getting an item a card is coloured by: making it, stealing it, fighting for it, or anything else. */
 const SOURCE_GROUP: Record<RankedSource['kind'], 'skill' | 'thieving' | 'combat' | 'other'> = {
@@ -30,12 +31,14 @@ function YouMarker({ skill, level, next }: { skill: string; level: number; next:
  * A family of gear from level 1 to the next step above your level, as a ladder from top to bottom: what you own, what
  * you can wear, what the next levels open, and how each is got, so the skill that unlocks it is plain to see.
  */
-export function FamilyMap({ ladder, levels, owned, sourceOf, selected, onOpenItem }: {
+export function FamilyMap({ ladder, levels, owned, sourceOf, timeOf, selected, onOpenItem }: {
   ladder: FamilyLadder;
   levels: Record<string, number>;
   owned: Record<string, number>;
   /** The best way to get an item, if there is one. */
   sourceOf: (item: string) => RankedSource | undefined;
+  /** How long the quickest way to one more takes you, once the combat worker has worked it out. */
+  timeOf?: (item: string) => Acquisition | undefined;
   /** An item to pick out, such as the one you came from. */
   selected: string | null;
   onOpenItem: (id: string) => void;
@@ -90,12 +93,16 @@ export function FamilyMap({ ladder, levels, owned, sourceOf, selected, onOpenIte
                 ? source.access.groups.filter((check) => check.status !== 'met').flatMap((check) => check.options.slice(0, 1))[0]
                 : undefined;
               const extra = member.needs.filter((need) => !(need.skill === member.skill && need.level === member.level));
+              const time = have ? undefined : timeOf?.(member.item);
               return <li key={member.item} className={`family-card family-src-${group}${have ? ' owned' : ''}${member.item === selected ? ' selected' : ''}`}>
                 <button type="button" className="family-card-name" onClick={() => onOpenItem(member.item)}><GameIcon id={member.item} size={30} />{member.name}</button>
                 {extra.length > 0 && <span className="family-card-needs">
                   {extra.map((need) => <span key={need.skill} className={(levels[need.skill] ?? 1) >= need.level ? '' : 'unmet'}>{need.skill} {need.level}</span>)}
                 </span>}
                 <span className="family-card-source">{source ? sourceLine(source) : 'No known source'}</span>
+                {time && time.hours !== null && time.status !== 'locked' && <span className="family-card-time" title={time.how}>
+                  {time.hours <= 0 ? 'Ready now' : <>About <strong>{timeText(time.hours)}</strong> to get</>}
+                </span>}
                 <span className={`family-card-state${have ? ' owned' : wearable ? '' : ' locked'}`}>
                   {have ? <><Check size={11} aria-hidden="true" /> In your bank</>
                     : blocker ? <><Lock size={11} aria-hidden="true" /> {blocker.label}</>

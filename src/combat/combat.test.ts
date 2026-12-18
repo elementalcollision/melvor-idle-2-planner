@@ -5,7 +5,7 @@ import { formatDuration, formatGp, formatRate } from '../components/combat-ui';
 import { parseGameData } from '../gamedata/game-data';
 import { decodeCompressedSave } from '../save/decoder';
 import type { EquipItem } from './data';
-import { analyze, catalog, CombatSession, defaultOptions, detail, overview } from './engine';
+import { acquireTimes, analyze, catalog, CombatSession, defaultOptions, detail, overview } from './engine';
 import { combatLevel, guildRates } from './guild-rates';
 import type { EnemyFacts } from '../gamedata/combat-tasks';
 import { bonusesFor, collectBonuses } from '../gamedata/bonuses';
@@ -148,6 +148,32 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
     expect(rows).toHaveLength(names.dungeons.length);
     expect(overview(session, 'slayer', defaultOptions())).toHaveLength(Object.keys(session.profile.slayerTasks).length);
   }, 180_000);
+
+  it.each(savePaths)('times every source of an item for %s', async (path) => {
+    const save = await decodeCompressedSave(new Uint8Array(readFileSync(path)), async (bytes) =>
+      new Uint8Array(zlib.brotliDecompressSync(bytes, { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH })));
+    const session = new CombatSession(parseGameData(new Uint8Array(readFileSync(dataPath!))), save);
+    const items = ['NormalLog', 'IronOre', 'RawShrimp', 'BirdNest', 'Feathers', 'AdamantArrows', 'ArenaRewardToken', 'MagicBow'];
+    const times = acquireTimes(session, items);
+    const more = acquireTimes(session, items, 100);
+    for (const item of items) {
+      const timing = times[item];
+      expect(timing.sources.length, item).toBeGreaterThan(0);
+      expect(new Set(timing.sources.map((source) => source.key)).size, `${item} keys are unique`).toBe(timing.sources.length);
+      // The quickest way to one more is the quickest of the sources.
+      const open = timing.sources.filter((source) => source.hours !== null && source.status !== 'locked').map((source) => source.hours!);
+      expect(timing.next.hours, item).toBe(open.length > 0 ? Math.min(...open) : null);
+      // A hundred never take less than one, from any source.
+      more[item].sources.forEach((source, i) => {
+        if (source.hours !== null && timing.sources[i].hours !== null) expect(source.hours, `${item} ${source.key}`).toBeGreaterThanOrEqual(timing.sources[i].hours!);
+      });
+    }
+    // Gathering uses the skill models: a normal tree gives logs at the woodcutting rate, not one per three seconds.
+    const tree = times.NormalLog.sources.find((source) => source.key === 'WoodcuttingRecipe:NormalTree:')!;
+    const rate = session.actionRate('WoodcuttingRecipe', 'NormalTree', 'Woodcutting')!;
+    expect(rate.product).toBe('NormalLog');
+    expect(tree.hours).toBeCloseTo(1 / rate.products);
+  }, 120_000);
 
   it.each(savePaths)('times combat guild tasks with your own loadouts for %s', async (path) => {
     const save = await decodeCompressedSave(new Uint8Array(readFileSync(path)), async (bytes) =>

@@ -673,6 +673,20 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .adv-source-access.met { color: var(--good); }
 .adv-source-access.unmet { color: var(--warn); }
 .adv-source-access.unknown { color: var(--soft); }
+.adv-sources.timed > li { grid-template-columns: 62px minmax(0, 1fr) minmax(0, .8fr) minmax(88px, auto); }
+.adv-sources > li:has(.adv-source-time.fastest) { border-color: color-mix(in srgb, var(--lime), transparent 50%); }
+.adv-source-time { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 2px 6px; color: var(--muted); text-align: right; }
+.adv-source-time strong { color: var(--text); font: 500 11px var(--mono); white-space: nowrap; }
+.adv-source-time small { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.adv-source-time.fastest strong { color: var(--lime); }
+.adv-source-time em { padding: 1px 5px; color: #101210; background: var(--lime); font: 500 9px var(--mono); font-style: normal; }
+.item-sources-heading { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 16px; }
+.item-count { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
+.item-count input { width: 96px; padding: 5px 8px; color: var(--text); font: 12px var(--mono); background: var(--surface-raised); border: 1px solid var(--line); }
+.item-time-summary { display: flex; gap: 8px; align-items: baseline; margin: 0 0 8px; color: var(--soft); font-size: 12px; line-height: 1.45; }
+.item-time-summary svg { flex: none; align-self: center; color: var(--lime); }
+.item-time-summary strong { color: var(--lime); font: 500 12px var(--mono); }
+.item-time-note { margin: 8px 0 0; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .quest-goal-count { color: var(--muted); font: 10px var(--mono); text-align: right; white-space: nowrap; }
 
 .quest-category + .quest-category { margin-top: 20px; }
@@ -794,6 +808,8 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .family-card-state { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); font-size: 10px; line-height: 1.35; }
 .family-card-state.owned { color: var(--good); }
 .family-card-state.locked { color: var(--warn); }
+.family-card-time { color: var(--muted); font-size: 10px; line-height: 1.35; }
+.family-card-time strong { color: var(--text); font: 500 10px var(--mono); }
 .family-you { align-items: center; color: var(--lime); }
 .family-you .family-step-level, .family-you .family-step-level strong { color: var(--lime); }
 .family-you::after { position: absolute; top: 50%; left: var(--rail); width: 14px; height: 14px; margin: -15px 0 0 -7px; background: var(--lime); border-radius: 50%; box-shadow: 0 0 0 4px rgb(201 239 118 / 18%); content: ""; }
@@ -832,8 +848,9 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 
 @media (max-width: 900px) {
   .advisor-grid { grid-template-columns: minmax(0, 1fr); }
-  .adv-sources > li { grid-template-columns: 54px minmax(0, 1fr); }
-  .adv-source-access { grid-column: 2; }
+  .adv-sources > li, .adv-sources.timed > li { grid-template-columns: 54px minmax(0, 1fr); }
+  .adv-source-access, .adv-source-time { grid-column: 2; }
+  .adv-source-time { justify-content: flex-start; text-align: left; }
   .quest-card-heading { grid-template-columns: 90px minmax(0, 1fr) 18px; }
   .quest-meta { display: none; }
   .guild-task { grid-template-columns: 14px minmax(0, 1fr) 56px 44px; }

@@ -316,6 +316,9 @@ export interface RankedSource extends ItemSource {
   access: RequirementResult;
 }
 
+/** Tells one source of an item from another: the same action can give an item more than one way ("per hit", "rare table"). */
+export const sourceKey = (source: Pick<ItemSource, 'type' | 'id' | 'detail'>) => `${source.type}:${source.id}:${source.detail ?? ''}`;
+
 const KIND_ORDER: SourceKind[] = ['gather', 'make', 'shop', 'thieving', 'combat', 'chest', 'dungeon', 'upgrade', 'quest', 'other'];
 
 /** An item's sources with their requirements checked: usable ones first, then by how direct the source is. */
