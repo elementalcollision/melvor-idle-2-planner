@@ -7,6 +7,7 @@ import type { Catalog, Detail, Improvements, LoadoutCard, OverviewRow, QuickLoad
 import type { Goal } from '../combat/estimate';
 import type { Setup } from '../combat/fighter';
 import type { SimSummary } from '../combat/simulate';
+import { GameIcon, IconLabel } from './GameIcon';
 import { formatHours } from './progress-ui';
 
 // ---- Formatting -------------------------------------------------------------------------------------------------
@@ -134,6 +135,7 @@ export function GearGrid({ setup, catalog, highlight }: { setup: Setup; catalog:
           style={{ gridColumn: slot.x + 1, gridRow: slot.y + 1 }}>
           <span>{slot.label}</span>
           <strong title={item ? nameOf(catalog, item) : undefined}>{item ? nameOf(catalog, item) : 'Empty'}</strong>
+          <GameIcon id={item} size={28} className="cbt-slot-icon" />
         </div>;
       })}
     </div>
@@ -195,7 +197,7 @@ export function LoadoutNumbers({ sim, setup, catalog, dungeon, enemyCount }: { s
           <tbody>{used.map(([item, value]) => {
             const have = owned(item);
             const hours = value > 0 ? have / value : null;
-            return <tr key={item}><td>{nameOf(catalog, item)}</td><td>{formatRate(value)}</td><td>{formatWhole(have)}</td>
+            return <tr key={item}><td><IconLabel id={item}>{nameOf(catalog, item)}</IconLabel></td><td>{formatRate(value)}</td><td>{formatWhole(have)}</td>
               <td className={hours !== null && hours < 1 ? 'cbt-bad' : hours !== null && hours < 4 ? 'cbt-warn' : ''}>{formatDuration(hours)}</td></tr>;
           })}</tbody>
         </table>}
@@ -263,7 +265,7 @@ export function PieceByPiece({ detail, catalog, goal, dontUse, onToggleDontUse }
       const share = piece.value > 0 ? gain / piece.value : 0;
       return <tr key={`${piece.id}:${piece.choice}`}>
         <td className="cbt-muted">{piece.label}</td>
-        <td>{nameOf(catalog, piece.choice)}</td>
+        <td><IconLabel id={piece.choice}>{nameOf(catalog, piece.choice)}</IconLabel></td>
         <td className="cbt-adds">
           {piece.needed ? <span className="cbt-needed">Needed</span> : <>
             <span className="cbt-adds-bar" aria-hidden="true"><i style={{ width: `${Math.max(0, gain / top) * 100}%` }} /></span>
@@ -300,7 +302,7 @@ export function SlotChoices({ detail, catalog, goal, onTry, busy }: {
         const isCurrent = option.choice === choice.current;
         const change = base > 0 ? option.value / base - 1 : 0;
         return <li key={option.choice ?? 'none'} className={isCurrent ? 'current' : ''}>
-          <span>{option.choice ? nameOf(catalog, option.choice) : 'Nothing'}{!option.safe && <em className="cbt-bad"> can die</em>}</span>
+          <span><IconLabel id={option.choice}>{option.choice ? nameOf(catalog, option.choice) : 'Nothing'}{!option.safe && <em className="cbt-bad"> can die</em>}</IconLabel></span>
           <span className="cbt-option-value">{formatGoal(option.value * scale, goal)}{!isCurrent && <small className={change > 0.001 ? 'cbt-good' : change < -0.001 ? 'cbt-bad' : ''}>
             {change >= 0 ? '+' : ''}{formatPercent(change, 1)}</small>}</span>
           {isCurrent ? <span className="cbt-current-tag">In use</span>
@@ -349,7 +351,7 @@ export function DropsTable({ sim, catalog }: { sim: SimSummary; catalog: Catalog
   return <table className="cbt-table">
     <thead><tr><th>Item</th><th>Per hour</th><th>Every</th><th>GP per hour</th></tr></thead>
     <tbody>{rows.slice(0, 40).map((row) => <tr key={row.item}>
-      <td>{nameOf(catalog, row.item)}</td>
+      <td><IconLabel id={row.item}>{nameOf(catalog, row.item)}</IconLabel></td>
       <td>{row.count >= 10 ? formatWhole(row.count) : formatRate(row.count)}</td>
       <td className="cbt-muted">{row.count >= 1 ? '—' : formatDuration(1 / row.count)}</td>
       <td>{row.gp > 0 ? formatGp(row.gp) : '—'}</td>
@@ -378,7 +380,7 @@ export function ImprovePanel({ improve, catalog, goal, onOpenItem }: {
     {tab === 'items' && (improve.items.length === 0 ? <p className="unlock-empty">Nothing you don't own would make this fight faster.</p> : <table className="cbt-table">
       <thead><tr><th>Item</th><th>Adds</th><th>Time to get</th><th>How</th></tr></thead>
       <tbody>{improve.items.map((entry) => <tr key={entry.item}>
-        <td><button type="button" className="cbt-link" onClick={() => onOpenItem(entry.item)}>{nameOf(catalog, entry.item)}</button><small className="cbt-muted"> {entry.slot}</small></td>
+        <td><IconLabel id={entry.item}><button type="button" className="cbt-link" onClick={() => onOpenItem(entry.item)}>{nameOf(catalog, entry.item)}</button><small className="cbt-muted"> {entry.slot}</small></IconLabel></td>
         <td className="cbt-good">+{formatGoal(entry.gain, goal)}<small>{pct(entry.gain)}</small></td>
         <td className={entry.status === 'locked' ? 'cbt-warn' : ''}>{entry.status === 'locked' ? 'Locked' : formatDuration(entry.hours)}</td>
         <td className="cbt-how">{entry.how}</td>
@@ -399,8 +401,8 @@ export function ImprovePanel({ improve, catalog, goal, onOpenItem }: {
         {[...new Set(improve.path.map((entry) => entry.slot))].map((slot) => <tbody key={slot}>
           <tr className="cbt-path-slot"><th colSpan={4} scope="rowgroup">{slot}</th></tr>
           {improve.path.filter((entry) => entry.slot === slot).map((entry) => <tr key={entry.item}>
-            <td><button type="button" className="cbt-link" onClick={() => onOpenItem(entry.item)}>{nameOf(catalog, entry.item)}</button>
-              <small className="cbt-path-how">{entry.how}</small></td>
+            <td><IconLabel id={entry.item} size={22}><button type="button" className="cbt-link" onClick={() => onOpenItem(entry.item)}>{nameOf(catalog, entry.item)}</button>
+              <small className="cbt-path-how">{entry.how}</small></IconLabel></td>
             <td>{entry.needs.map((need) => `${need.skill} ${need.level}`).join(', ')}
               <small className="cbt-muted"> (you have {entry.needs.map((need) => catalog.levels[need.skill] ?? 1).join(', ')})</small></td>
             <td className="cbt-good">+{entry.base > 0 ? formatPercent(entry.gain / entry.base, entry.gain / entry.base < 0.1 ? 1 : 0) : formatGoal(entry.gain, goal)}
@@ -413,7 +415,7 @@ export function ImprovePanel({ improve, catalog, goal, onOpenItem }: {
     {tab === 'unlocks' && (improve.unlocks.length === 0 ? <p className="unlock-empty">None of the gear in your bank that you can't wear yet would help here.</p> : <table className="cbt-table">
       <thead><tr><th>In your bank</th><th>Needs</th><th>Adds</th></tr></thead>
       <tbody>{improve.unlocks.map((entry) => <tr key={entry.item}>
-        <td><button type="button" className="cbt-link" onClick={() => onOpenItem(entry.item)}>{nameOf(catalog, entry.item)}</button></td>
+        <td><IconLabel id={entry.item}><button type="button" className="cbt-link" onClick={() => onOpenItem(entry.item)}>{nameOf(catalog, entry.item)}</button></IconLabel></td>
         <td>{entry.skill} {entry.level} <small className="cbt-muted">(you have {catalog.levels[entry.skill] ?? 1})</small></td>
         <td className="cbt-good">+{formatGoal(entry.gain, goal)}</td>
       </tr>)}</tbody>
@@ -442,8 +444,8 @@ export function OverviewTable({ rows, goal, tab, onOpen }: {
         <th>GP/h</th><th>XP/h</th><th>Biggest hit</th><th>Best loadout</th>
       </tr></thead>
       <tbody>{shown.map((row) => <tr key={`${row.kind}:${row.id}`} className={row.unlocked ? '' : 'locked'}>
-        <td><button type="button" className="cbt-link" onClick={() => onOpen(row)}>{row.name}</button>{row.area && <small className="cbt-muted"> {row.area}</small>}
-          {!row.unlocked && <small className="cbt-warn"> locked</small>}</td>
+        <td><IconLabel kind="Enemy" id={row.kind === 'enemy' ? row.id : null} size={24}><button type="button" className="cbt-link" onClick={() => onOpen(row)}>{row.name}</button>{row.area && <small className="cbt-muted"> {row.area}</small>}
+          {!row.unlocked && <small className="cbt-warn"> locked</small>}</IconLabel></td>
         {tab === 'slayer' && row.task ? <td>{row.task.done}/{row.task.total} <small className="cbt-muted">{row.task.master}, {formatDuration(row.task.hoursLeft)} left</small></td>
           : <td className="cbt-overview-value"><span className="cbt-rung-bar" aria-hidden="true"><span style={{ width: `${row.safe ? Math.max(1, (row.value / top) * 100) : 0}%` }} /></span>
             {row.safe ? formatGoal(row.value, goal) : <em className="cbt-bad">can die</em>}</td>}

@@ -1099,8 +1099,7 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .cbt-table tr.locked td { opacity: .55; }
 .cbt-how { color: var(--muted); font-size: 10px; line-height: 1.4; }
 .cbt-pieces td:last-child { width: 1%; text-align: right; }
-.cbt-adds { min-width: 150px; }
-.cbt-adds { display: grid; grid-template-columns: 52px auto; gap: 8px; align-items: center; }
+.cbt-adds { display: grid; grid-template-columns: minmax(24px, 52px) auto; gap: 8px; align-items: center; min-width: 110px; }
 .cbt-adds small { color: var(--muted); }
 .cbt-adds-bar { display: block; height: 4px; background: color-mix(in srgb, var(--line), transparent 20%); }
 .cbt-adds-bar i { display: block; height: 100%; background: var(--lime); }
@@ -1252,3 +1251,33 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
   .ss-slot { transition: none; }
 }
 .engine-bonus-list { max-height: 220px; overflow-y: auto; }
+
+/* The game's own pictures, from the player's install (src/components/GameIcon.tsx). They sit before a name and only
+   ever add to it, so each layout reads the same without them. */
+.game-icon { display: inline-block; flex: none; margin-right: 6px; vertical-align: middle; object-fit: contain; }
+.item-matches button:has(.game-icon) { display: inline-flex; align-items: center; padding-left: 5px; }
+.item-matches button .game-icon { margin-right: 5px; }
+.item-summary-name:has(.game-icon) { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center; }
+.item-summary-name .game-icon { grid-row: span 2; margin: 0; }
+.family-card-name { display: flex; align-items: center; }
+.family-card-name .game-icon { margin-right: 8px; }
+.cbt-slot:has(.cbt-slot-icon) { grid-template-columns: minmax(0, 1fr) 28px; column-gap: 6px; }
+.cbt-slot:has(.cbt-slot-icon) > span, .cbt-slot:has(.cbt-slot-icon) > strong { grid-column: 1; }
+.cbt-slot-icon { grid-column: 2; grid-row: 1 / span 2; align-self: center; margin: 0; }
+.cbt-lineup li:has(.cbt-lineup-icon) { grid-template-columns: 40px auto; column-gap: 8px; align-items: center; }
+.cbt-lineup li:has(.cbt-lineup-icon) > span, .cbt-lineup li:has(.cbt-lineup-icon) > small { grid-column: 2; }
+.cbt-lineup-icon { grid-row: 1 / span 2; margin: 0; }
+.cbt-target-list button:has(.cbt-target-icon) { grid-template-columns: 28px minmax(0, 1fr); column-gap: 9px; align-items: center; }
+.cbt-target-list button:has(.cbt-target-icon) > strong, .cbt-target-list button:has(.cbt-target-icon) > small { grid-column: 2; }
+.cbt-target-icon { grid-row: 1 / span 2; margin: 0; }
+.global-search-label .game-icon { margin-right: 6px; vertical-align: -3px; }
+.icon-label { display: inline-flex; align-items: flex-start; max-width: 100%; }
+.icon-label > .game-icon { margin-top: -1px; }
+.icon-label > span { min-width: 0; }
+@media (max-width: 600px) {
+  /* Narrow slots: the picture moves up beside the slot's label, so the name keeps the full width. */
+  .cbt-slot:has(.cbt-slot-icon) { grid-template-columns: minmax(0, 1fr) 22px; grid-template-rows: 22px auto; }
+  .cbt-slot:has(.cbt-slot-icon) > span { align-self: center; }
+  .cbt-slot:has(.cbt-slot-icon) > strong { grid-column: 1 / -1; }
+  .cbt-slot-icon { grid-row: 1; width: 22px; height: 22px; }
+}

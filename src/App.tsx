@@ -17,6 +17,7 @@ import LocalSaveSettings, { localSaveCheckSeconds } from './components/LocalSave
 import SaveImportDialog from './components/SaveImportDialog';
 import { gameDataLabel, useGameData } from './gamedata/useGameData';
 import { buildCalculatorData, CalculatorDataContext } from './gamedata/calculator-data';
+import { GameIconsContext, useGameIconLookup } from './components/GameIcon';
 import { useLocalSave } from './save/useLocalSave';
 import { describeFolderError, hasFolderPermission, loadSaveFromFolder, rememberedSaveFolder, supportsFolderAccess } from './save/save-folder';
 import SkillDashboard, { skillIcons } from './components/SkillDashboard';
@@ -67,6 +68,7 @@ const saveLocationKey = 'melvor-idle-2-planner.save-location';
 const autoRefreshKey = 'melvor-idle-2-planner.auto-refresh';
 const autoRefreshSecondsKey = 'melvor-idle-2-planner.auto-refresh-seconds';
 const colorSchemeKey = 'melvor-idle-2-planner.color-scheme';
+const showIconsKey = 'melvor-idle-2-planner.show-icons';
 const defaultAutoRefreshSeconds = 300;
 const maxAutoRefreshSeconds = Math.floor(2_147_483_647 / 1000); // Browser timers use signed 32-bit millisecond delays.
 
@@ -110,6 +112,14 @@ function readSaveLocation(): SaveDirectoryPreference | null {
     return { directory: value.directory, fileName: value.fileName };
   } catch {
     return null;
+  }
+}
+
+function readShowIconsPreference(): boolean {
+  try {
+    return localStorage.getItem(showIconsKey) !== 'false';
+  } catch {
+    return true;
   }
 }
 
@@ -235,6 +245,8 @@ function App() {
   const folderAccess = supportsFolderAccess();
   const gameData = useGameData();
   const calculatorData = useMemo(() => buildCalculatorData(gameData.active), [gameData.active]);
+  const [showIcons, setShowIcons] = useState(readShowIconsPreference);
+  const gameIcons = useGameIconLookup(gameData.active?.data, gameData.icons, showIcons);
   // While the planner runs on this computer, its server hands over the game's latest save.
   const localSave = useLocalSave({ intervalSeconds: localSaveCheckSeconds, onLoaded: (save, modified) => loadCharacter(save, 'save', modified) });
   const selectedProgress = skillProgress(importedSave?.skills ?? [], selectedSkill);
@@ -509,6 +521,15 @@ function App() {
     }
   }
 
+  function updateShowIcons(enabled: boolean) {
+    setShowIcons(enabled);
+    try {
+      localStorage.setItem(showIconsKey, String(enabled));
+    } catch {
+      // The choice still applies until the page is reloaded.
+    }
+  }
+
   function updateAutoRefresh(enabled: boolean) {
     setAutoRefreshEnabled(enabled);
     setRefreshError(null);
@@ -613,6 +634,7 @@ function App() {
 
   return (
     <CalculatorDataContext.Provider value={calculatorData}>
+    <GameIconsContext.Provider value={gameIcons}>
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#dashboard" aria-label="Melvor Idle 2 Planner home" onClick={(event) => {
@@ -704,7 +726,8 @@ function App() {
             </label>
             {colorSchemeError && <p className="setting-hint" role="status">The color scheme could not be saved on this device.</p>}
           </section>
-          <GameDataSettings state={gameData} bundledBuild={bundledDatasetBuild} calculatorData={calculatorData} />
+          <GameDataSettings state={gameData} bundledBuild={bundledDatasetBuild} calculatorData={calculatorData}
+            icons={{ shown: gameIcons.count, available: gameData.icons.size, enabled: showIcons, onToggle: updateShowIcons }} />
           <LocalSaveSettings state={localSave} />
           <section className="settings-section" aria-labelledby="save-refresh-title">
             <div className="settings-section-heading"><span className="section-kicker">SAVE SYNC</span><h2 id="save-refresh-title">Character save</h2></div>
@@ -1267,6 +1290,7 @@ function App() {
         }}
       />}
     </div>
+    </GameIconsContext.Provider>
     </CalculatorDataContext.Provider>
   );
 }

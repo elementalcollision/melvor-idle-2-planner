@@ -4,6 +4,7 @@ import { analyzeJournal, huntingCatalog, huntingLifetime, type FindKind, type Jo
 import type { StoredGameData } from '../gamedata/store';
 import type { DecodedSave } from '../schemas/save';
 import { huntingJournalStore, type StoredJournal } from '../storage/hunting-journal';
+import { GameIcon, IconLabel } from './GameIcon';
 import { formatChance, formatHours, SetupPanel } from './progress-ui';
 
 interface HuntingJournalViewProps {
@@ -86,7 +87,7 @@ function HuntingJournalView({ save, gameData, revision, onImportSave, onOpenSett
           {journal.finds.length === 0 ? <p className="unlock-empty">No rare species, collectables or new items yet.</p> : <ul className="hunting-finds">
             {journal.finds.slice(0, 200).map((find, index) => <li key={`${find.at}:${find.ref}:${index}`} className={find.kind}>
               <span className={`hunting-kind ${find.kind}`}>{kindLabel[find.kind]}</span>
-              <span className="hunting-find-main"><strong>{find.name}</strong>{find.quantity > 1 && ` ×${find.quantity}`} <small>from {find.animalName}</small></span>
+              <span className="hunting-find-main"><GameIcon kind={find.kind === 'rare' ? 'HuntingAnimalSpecies' : 'Item'} id={find.ref} size={22} /><strong>{find.name}</strong>{find.quantity > 1 && ` ×${find.quantity}`} <small>from {find.animalName}</small></span>
               <span className="hunting-find-when">{when(find)}</span>
               {find.kind !== 'first-item' && <span className="hunting-find-took">{took(find)}</span>}
             </li>)}
@@ -130,7 +131,7 @@ function HuntingJournalView({ save, gameData, revision, onImportSave, onOpenSett
             {animal.speciesFound.length > 0 && <table className="hunting-table compact">
               <thead><tr><th scope="col">Rare species</th><th scope="col">Caught</th><th scope="col">Your rate</th><th scope="col">Base odds</th><th scope="col">Collectables</th></tr></thead>
               <tbody>{animal.speciesFound.map((species) => <tr key={species.id} className={species.caught > 0 ? 'found' : ''}>
-                <th scope="row">{species.name}</th>
+                <th scope="row"><IconLabel kind="HuntingAnimalSpecies" id={species.id} size={22}>{species.name}</IconLabel></th>
                 <td>{species.caught.toLocaleString()}</td>
                 <td>{species.trapsPerCatch !== null ? `1 in ${Math.round(species.trapsPerCatch).toLocaleString()}` : '—'}</td>
                 <td>{species.baseChance > 0 ? formatChance(species.baseChance) : '—'}</td>

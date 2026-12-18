@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { describeChanges, type GameDataTypeChange } from './game-data.ts';
-import { gameDataStore, type GameDataInfo, type StoredGameData } from './store.ts';
+import { gameDataStore, type GameDataInfo, type IconUrls, type StoredGameData } from './store.ts';
 
 export interface GameDataState {
   active: StoredGameData | null;
   packs: GameDataInfo[];
   busy: boolean;
   error: string | null;
-  /** Result of the last import: what it was and what changed. */
-  lastImport: { label: string; changes: string[] | null; alreadyKnown: boolean } | null;
+  /** Result of the last import: what it was, what changed, and how many icons came with it. */
+  lastImport: { label: string; changes: string[] | null; alreadyKnown: boolean; icons?: number | null } | null;
+  /** The game's pictures, from your own install; empty when none have been imported. */
+  icons: IconUrls;
   importFile: (file: File) => Promise<void>;
   activate: (id: string | null) => Promise<void>;
   remove: (id: string) => Promise<void>;
@@ -28,6 +30,18 @@ export function useGameData(): GameDataState {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastImport, setLastImport] = useState<GameDataState['lastImport']>(null);
+  const [icons, setIcons] = useState<IconUrls>(() => new Map());
+  const loadIcons = useCallback(async () => {
+    try {
+      const urls = await gameDataStore.iconUrls();
+      setIcons((previous) => {
+        for (const url of previous.values()) if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+        return urls;
+      });
+    } catch {
+      // Icons are a nicety: the planner works without them.
+    }
+  }, []);
 
   const reload = useCallback(async () => {
     const [list, current] = await Promise.all([gameDataStore.list(), gameDataStore.active()]);
@@ -35,8 +49,8 @@ export function useGameData(): GameDataState {
     setActive(current);
   }, []);
 
-  const report = (pack: StoredGameData, changes: GameDataTypeChange[] | null, alreadyKnown: boolean) =>
-    setLastImport({ label: gameDataLabel(pack), changes: changes ? describeChanges(changes) : null, alreadyKnown });
+  const report = (pack: StoredGameData, changes: GameDataTypeChange[] | null, alreadyKnown: boolean, icons?: number | null) =>
+    setLastImport({ label: gameDataLabel(pack), changes: changes ? describeChanges(changes) : null, alreadyKnown, icons });
 
   useEffect(() => {
     void (async () => {
@@ -51,8 +65,9 @@ export function useGameData(): GameDataState {
       } catch (reason) {
         setError(errorText(reason));
       }
+      await loadIcons();
     })();
-  }, [reload]);
+  }, [reload, loadIcons]);
 
   async function guarded(task: () => Promise<void>) {
     setBusy(true);
@@ -73,9 +88,11 @@ export function useGameData(): GameDataState {
     busy,
     error,
     lastImport,
+    icons,
     importFile: (file) => guarded(async () => {
       const result = await gameDataStore.importFile(file);
-      report(result.pack, result.changes, result.alreadyKnown);
+      report(result.pack, result.changes, result.alreadyKnown, result.icons);
+      if (result.icons) await loadIcons();
     }),
     activate: (id) => guarded(() => gameDataStore.activate(id)),
     remove: (id) => guarded(() => gameDataStore.remove(id)),

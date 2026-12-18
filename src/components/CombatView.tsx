@@ -14,6 +14,7 @@ import {
   DangerMeter, DropsTable, formatGoal, formatWhole, GearGrid, goalUnit, ImprovePanel, LoadoutLadder, LoadoutList, LoadoutNumbers,
   nameOf, OverviewTable, PieceByPiece, SlotChoices, TimeCalculator,
 } from './combat-ui';
+import { GameIcon } from './GameIcon';
 import { SetupPanel } from './progress-ui';
 
 type Tab = 'one' | 'train' | 'dungeons' | 'slayer';
@@ -403,6 +404,7 @@ function TargetPicker({ catalog, target, recent, onPick }: { catalog: Catalog | 
         {matches.map((match) => <li key={`${match.target.kind}:${match.target.id}`}>
           <button type="button" role="option" aria-selected={target?.id === match.target.id} onMouseDown={(event) => event.preventDefault()}
             onClick={() => { onPick(match.target); setQuery(''); setOpen(false); }}>
+            <GameIcon kind="Enemy" id={match.target.kind === 'enemy' ? match.target.id : null} size={28} className="cbt-target-icon" />
             <strong>{match.name}</strong><small>{match.detail}{match.unlocked ? '' : ', locked'}</small>
           </button>
         </li>)}
@@ -421,7 +423,7 @@ function QuickPicks({ catalog, recent, onPick }: { catalog: Catalog; recent: str
     <h2>Pick a fight</h2>
     <p>Search above for any enemy or dungeon{tasks.length > 0 ? ', or start with a Slayer task' : ''}.</p>
     {tasks.length > 0 && <ul className="item-matches">{tasks.map((task) => <li key={task.enemy}>
-      <button type="button" onClick={() => onPick({ kind: 'enemy', id: task.enemy })}>{nameOf(catalog, task.enemy)} <small>{task.done}/{task.total}, {task.master}</small></button>
+      <button type="button" onClick={() => onPick({ kind: 'enemy', id: task.enemy })}><GameIcon kind="Enemy" id={task.enemy} size={22} />{nameOf(catalog, task.enemy)} <small>{task.done}/{task.total}, {task.master}</small></button>
     </li>)}</ul>}
     {recent.length > 0 && <><h3>Recent</h3><ul className="item-matches">{recent.map((route) => <li key={route}>
       <button type="button" onClick={() => { const [kind, id] = route.split(':'); onPick({ kind: kind as Target['kind'], id }); }}>{named(route) ?? route}</button>
@@ -439,7 +441,8 @@ function TargetStrip({ result }: { result: Analysis }) {
       {target.task && <span className="cbt-task">Slayer task {target.task.done}/{target.task.total} from {target.task.master}</span>}
     </div>
     <ol className="cbt-lineup">
-      {target.enemies.map((enemy) => <li key={enemy.id}><span>{enemy.count > 1 ? `${enemy.count}× ` : ''}{enemy.name}</span>
+      {target.enemies.map((enemy) => <li key={enemy.id}><GameIcon kind="Enemy" id={enemy.id} size={40} className="cbt-lineup-icon" />
+        <span>{enemy.count > 1 ? `${enemy.count}× ` : ''}{enemy.name}</span>
         <small>{formatWhole(enemy.hp)} HP, {enemy.style}</small></li>)}
     </ol>
   </div>;

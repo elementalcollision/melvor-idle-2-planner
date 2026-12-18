@@ -4,14 +4,17 @@
 //   npm run ingest                       # find the Steam install automatically
 //   npm run ingest -- --game "/path/to/Melvor2.pck"
 //   npm run ingest -- --out ./elsewhere
+//   npm run ingest -- --no-icons          # leave out the item and monster pictures
 //
 // Needs Node 22.18 or newer (runs TypeScript directly). The data stays on this
-// machine: public/game-data/ is git-ignored and must never be committed.
+// machine: public/game-data/ is git-ignored and must never be committed. The
+// same goes for the pictures it copies into public/game-data/icons/: they are
+// the game developer's artwork, read from your own install for your own use.
 
 import { existsSync, openAsBlob, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   describeChanges,
   diffGameData,
@@ -21,6 +24,8 @@ import {
   type GameDataSource,
   type GameDataSummary,
 } from '../src/gamedata/game-data.ts';
+import { extractIcons, iconFileName, iconPaths, type IconManifest } from '../src/gamedata/icons.ts';
+import { readPckIndex } from '../src/gamedata/pck.ts';
 
 const STEAM_APP_ID = '3218350';
 const GAME_FOLDER = 'Melvor Idle 2';
@@ -109,6 +114,34 @@ async function readIndex(out: string): Promise<IngestIndex> {
   return JSON.parse(readFileSync(path, 'utf8')) as IngestIndex;
 }
 
+/**
+ * Copies the pictures the planner shows into <out>/icons/, with a manifest of them, unless they are already there for
+ * this game data.
+ */
+async function ingestIcons(out: string, pack: string, data: ReturnType<typeof parseGameData>, id: string) {
+  const folder = join(out, 'icons');
+  const manifestPath = join(folder, 'index.json');
+  if (existsSync(manifestPath) && (JSON.parse(readFileSync(manifestPath, 'utf8')) as IconManifest).gameData === id) {
+    console.log('Icons are up to date.');
+    return;
+  }
+  const blob = await openAsBlob(pack);
+  const index = await readPckIndex(blob);
+  await rm(folder, { recursive: true, force: true });
+  const files: Record<string, string> = {};
+  let bytes = 0;
+  const { found, skipped } = await extractIcons(blob, index, iconPaths(data), async (icon) => {
+    const file = iconFileName(icon.path, icon.type);
+    await mkdir(dirname(join(folder, file)), { recursive: true });
+    await writeFile(join(folder, file), icon.bytes);
+    files[icon.path] = file;
+    bytes += icon.bytes.length;
+  });
+  const manifest: IconManifest = { gameData: id, files };
+  await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`);
+  console.log(`Saved ${found.toLocaleString()} icons (${(bytes / 1e6).toFixed(1)} MB)${skipped ? `; ${skipped} named in the data are not in the pack` : ''}.`);
+}
+
 async function main() {
   const out = resolve(argument('out') ?? 'public/game-data');
   const { pack, library } = locateGame(argument('game'));
@@ -121,8 +154,10 @@ async function main() {
 
   const index = await readIndex(out);
   const previous = index.builds.find((entry) => entry.summary.id === index.latest);
+  const icons = !process.argv.includes('--no-icons') && kind === 'pck';
   if (previous?.summary.id === summary.id) {
     console.log(`Game data is unchanged (${summary.id}, Steam build ${source.steamBuildId ?? 'unknown'}).`);
+    if (icons) await ingestIcons(out, pack, data, summary.id);
     return;
   }
 
@@ -135,6 +170,7 @@ async function main() {
 
   console.log(`Saved game data ${summary.id}: ${summary.totalObjects.toLocaleString()} objects in ${Object.keys(summary.objectCounts).length} types.`);
   console.log(`Steam build ${source.steamBuildId ?? 'unknown'}, Godot ${godotVersion ?? 'n/a'}.`);
+  if (icons) await ingestIcons(out, pack, data, summary.id);
   if (previous) {
     const before = parseGameData(readFileSync(join(out, previous.summary.id, 'MelvorBase.json')));
     console.log(`Changes since ${previous.source.steamBuildId ?? previous.summary.id}:`);
