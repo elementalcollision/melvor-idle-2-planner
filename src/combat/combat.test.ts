@@ -7,6 +7,8 @@ import { decodeCompressedSave } from '../save/decoder';
 import type { EquipItem } from './data';
 import { acquireTimes, analyze, catalog, CombatSession, defaultOptions, detail, overview } from './engine';
 import { combatLevel, guildRates } from './guild-rates';
+import { costKey, goalKey, questTimes } from './quest-times';
+import { listQuests } from '../gamedata/quests';
 import type { EnemyFacts } from '../gamedata/combat-tasks';
 import { bonusesFor, collectBonuses } from '../gamedata/bonuses';
 import { guildPlan } from '../gamedata/skill-setup';
@@ -173,6 +175,39 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
     const rate = session.actionRate('WoodcuttingRecipe', 'NormalTree', 'Woodcutting')!;
     expect(rate.product).toBe('NormalLog');
     expect(tree.hours).toBeCloseTo(1 / rate.products);
+  }, 120_000);
+
+  it.each(savePaths)('times the quests still to do for %s', async (path) => {
+    const save = await decodeCompressedSave(new Uint8Array(readFileSync(path)), async (bytes) =>
+      new Uint8Array(zlib.brotliDecompressSync(bytes, { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH })));
+    const session = new CombatSession(parseGameData(new Uint8Array(readFileSync(dataPath!))), save);
+    const times = questTimes(session);
+    const quests = listQuests(session.gameData, session.context);
+    const left = quests.filter((quest) => quest.status !== 'complete' && quest.status !== 'finished');
+    expect(Object.keys(times).sort()).toEqual(left.map((quest) => quest.id).sort());
+    let timedParts = 0;
+    for (const quest of left) {
+      const timing = times[quest.id];
+      const parts = Object.values(timing.parts);
+      expect(timing.timed + timing.locked + timing.untimed, quest.name).toBe(parts.length);
+      expect(timing.hours, quest.name).toBeCloseTo(parts.filter((part) => !part.locked && part.hours !== null).reduce((sum, part) => sum + part.hours!, 0), 6);
+      timedParts += timing.timed;
+      // Every part is an unfinished goal or a hand-in the bank falls short of, on a step not yet done.
+      for (const step of quest.steps) {
+        for (const task of step.tasks) {
+          for (const goal of task.goals) {
+            const part = timing.parts[goalKey(step.id, task.id, goal.id)];
+            expect(!!part, `${quest.name} ${goal.label}`).toBe(step.status !== 'done' && !goal.complete && goal.progress < goal.max);
+            if (part && part.hours !== null && goal.goal.Type === 'MelvorBase:CombatKillEnemy' && goal.target) {
+              const perHour = session.rate('enemy', goal.target.ref.replace('MelvorBase:', ''));
+              expect(part.hours).toBeCloseTo((goal.max - goal.progress) / perHour, 6);
+            }
+          }
+          for (const cost of task.costs) if (timing.parts[costKey(step.id, task.id, cost.item)]) expect(cost.banked).toBeLessThan(cost.quantity);
+        }
+      }
+    }
+    if (left.length > 0) expect(timedParts, 'some quest part is timed').toBeGreaterThan(0);
   }, 120_000);
 
   it.each(savePaths)('times combat guild tasks with your own loadouts for %s', async (path) => {

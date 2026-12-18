@@ -205,15 +205,71 @@ const score = (option: GearOption) => Math.max(option.xpGain ?? 0, option.output
  * (`Recipe`, `Animal`) or narrow by a field the recipes share (`Category`,
  * `PotionGroup`, a pickpocket's `Location` is its area).
  */
-const GOAL_RECIPE_FIELDS: Record<string, string> = { Recipe: 'Id', Animal: 'Id' };
+const GOAL_RECIPE_FIELDS: Record<string, string> = { Recipe: 'Id', Animal: 'Id', Target: 'Id' };
 const GOAL_MATCH_FIELDS: Record<string, string> = {
   Category: 'Category', Subcategory: 'Subcategory', PotionGroup: 'PotionGroup', Potency: 'Potency', TargetType: 'RecipeType',
 };
 const COUNT_GOALS = new Set([
   'WoodcuttingCutTree', 'MiningMineRock', 'FishingFishRecipe', 'CookRecipe', 'ArtisanCreateRecipe', 'FiremakingBurnRecipe',
-  'FarmingHarvestRecipe', 'HuntingTrapAnimal', 'HuntingTrapAnimalLocation', 'ThievingPickpocketTargetType',
-  'HerbloreBrewPotionGroup', 'HerbloreBrewPotionCategory',
+  'FarmingPlantRecipe', 'FarmingHarvestRecipe', 'HuntingTrapAnimal', 'HuntingTrapAnimalLocation', 'ThievingPickpocketTarget',
+  'ThievingPickpocketTargetType', 'HerbloreBrewPotionGroup', 'HerbloreBrewPotionCategory',
 ]);
+
+/** The skills whose recipes a goal type counts; Artisan goals could be any of the crafting skills. */
+const GOAL_SKILLS: Record<string, string[]> = {
+  WoodcuttingCutTree: ['Woodcutting'], MiningMineRock: ['Mining'], FishingFishRecipe: ['Fishing'], CookRecipe: ['Cooking'],
+  FiremakingBurnRecipe: ['Firemaking'], FarmingPlantRecipe: ['Farming'], FarmingHarvestRecipe: ['Farming'],
+  HuntingTrapAnimal: ['Hunting'], HuntingTrapAnimalLocation: ['Hunting'], ThievingPickpocketTarget: ['Thieving'],
+  ThievingPickpocketTargetType: ['Thieving'], HerbloreBrewPotionGroup: ['Herblore'], HerbloreBrewPotionCategory: ['Herblore'],
+  ArtisanCreateRecipe: ['Smithing', 'Fletching', 'Crafting', 'Runecrafting', 'Beastcrafting'],
+  ArtisanCreateRecipeGoalCategory: ['Smithing', 'Fletching', 'Crafting', 'Runecrafting', 'Beastcrafting'],
+  ArtisanCompleteStep: ['Smithing', 'Fletching', 'Crafting', 'Runecrafting', 'Beastcrafting'],
+};
+
+/** Skill entities whose recipes might count towards a goal of this type, for goals outside a guild. */
+export function goalSkills(goalType: string): string[] {
+  return (GOAL_SKILLS[goalType] ?? []).map((skill) => `MelvorBase:${skill}`);
+}
+
+/** Time left on a skill goal: the open recipe that gets there soonest, or failing that the soonest one still locked. */
+export interface SkillGoalTime {
+  seconds: number;
+  /** The recipe used, when its level or another requirement is not met yet. */
+  blocked: string | null;
+  /** The recipe used when several count, and how the estimate was made when that is not plain. */
+  note: string | null;
+  recipe: string;
+  /** How the estimate was made, without the recipe: one farm plot, first-attempt catches… */
+  method: string | null;
+}
+
+/**
+ * How long a count goal (cut, mine, make, steal…) takes on one skill's recipes with the player's bonuses for it;
+ * null when no recipe of the skill counts towards it.
+ */
+export function skillGoalTime(context: ProgressContext, recipes: SkillRecipe[], bonuses: ActiveBonus[], goalType: string,
+  data: Record<string, unknown>, remaining: number): SkillGoalTime | null {
+  const fit = goalFit(context, goalType, data, recipes);
+  let best: { seconds: number; recipe: SkillRecipe; open: boolean } | null = null;
+  for (const candidate of fit?.recipes ?? []) {
+    const totals = actionTotals(bonuses, recipeScope(candidate));
+    const rate = actionRate(candidate, totals);
+    const each = rate ? fit!.perAction(candidate, rate, totals) : 0;
+    if (!rate || !(each > 0)) continue;
+    const open = recipeAccess(context, candidate).status !== 'unmet';
+    const time = (remaining / each) * rate.seconds;
+    if (!best || (open && !best.open) || (open === best.open && time < best.seconds)) best = { seconds: time, recipe: candidate, open };
+  }
+  if (!best) return null;
+  const many = (fit?.recipes.length ?? 0) > 1;
+  return {
+    seconds: best.seconds,
+    blocked: best.open ? null : `${best.recipe.name} needs level ${best.recipe.level}`,
+    note: [many ? best.recipe.name : null, fit?.note ?? null].filter(Boolean).join(', ') || null,
+    recipe: best.recipe.name,
+    method: fit?.note ?? null,
+  };
+}
 
 interface GoalFit { recipes: SkillRecipe[]; perAction: (recipe: SkillRecipe, rate: ActionRate, totals: ActionTotals) => number; note?: string }
 
@@ -329,25 +385,11 @@ export function guildPlan(context: ProgressContext, entity: string, bonuses: Act
       });
       continue;
     }
-    const fit = goal ? goalFit(context, goalType, data, recipes) : null;
-    // The open recipe that gets there soonest; failing that, the soonest one still locked.
-    let best: { seconds: number; recipe: SkillRecipe; open: boolean } | null = null;
-    for (const candidate of fit?.recipes ?? []) {
-      const totals = actionTotals(bonuses, recipeScope(candidate));
-      const rate = actionRate(candidate, totals);
-      const each = rate ? fit!.perAction(candidate, rate, totals) : 0;
-      if (!rate || !(each > 0)) continue;
-      const open = recipeAccess(context, candidate).status !== 'unmet';
-      const time = (remaining / each) * rate.seconds;
-      if (!best || (open && !best.open) || (open === best.open && time < best.seconds)) best = { seconds: time, recipe: candidate, open };
-    }
-    const many = (fit?.recipes.length ?? 0) > 1;
+    const time = goal ? skillGoalTime(context, recipes, bonuses, goalType, data, remaining) : null;
     tasks.push({
       id: task.id, label: task.label, category: task.categoryName, points: task.points,
       progress: task.progress ?? 0, max: task.max,
-      seconds: best ? best.seconds : null,
-      blocked: best && !best.open ? `${best.recipe.name} needs level ${best.recipe.level}` : null,
-      note: best ? [many ? best.recipe.name : null, fit?.note ?? null].filter(Boolean).join(', ') || null : null,
+      seconds: time ? time.seconds : null, blocked: time?.blocked ?? null, note: time?.note ?? null,
     });
   }
   // Quickest first: open tasks with an estimate by time per point, then the rest by how far along they are.

@@ -252,6 +252,19 @@ export class CombatSession {
     return rate;
   }
 
+  /** A skill's recipes, read once. */
+  recipesFor(entity: string): SkillRecipe[] {
+    let recipes = this.recipeMemo.get(entity);
+    if (!recipes) this.recipeMemo.set(entity, recipes = skillRecipes(this.context, entity));
+    return recipes;
+  }
+
+  /** The bonuses from the save that apply to a skill. */
+  bonusesFor(entity: string): ActiveBonus[] {
+    this.bonusMemo ??= collectBonuses(this.context);
+    return bonusesFor(this.bonusMemo, entity);
+  }
+
   /** A skill action's rates with the player's tools and bonuses, for working out gathering and Thieving times. */
   actionRate(type: string, id: string, skillName: string | null = null): ReturnType<ActionRateFinder> {
     const key = `${type}:${id}:${skillName ?? ''}`;
@@ -264,10 +277,8 @@ export class CombatSession {
       : skillName && RECIPE_TYPES[skillName] === type ? skillName : Object.entries(RECIPE_TYPES).find(([, recipeType]) => recipeType === type)?.[0];
     if (skill) {
       const entity = `MelvorBase:${skill}`;
-      let recipes = this.recipeMemo.get(entity);
-      if (!recipes) this.recipeMemo.set(entity, recipes = skillRecipes(this.context, entity));
-      this.bonusMemo ??= collectBonuses(this.context);
-      const all = bonusesFor(this.bonusMemo, entity);
+      const recipes = this.recipesFor(entity);
+      const all = this.bonusesFor(entity);
       for (const recipe of recipes.filter((entry) => (course ? entry.extra?.course === short(id) : entry.id === short(id)))) {
         const rate = actionRate(recipe, actionTotals(all, recipeScope(recipe)));
         if (!rate || !(rate.seconds > 0) || rate.output) continue;
