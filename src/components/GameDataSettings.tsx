@@ -32,7 +32,27 @@ function CalculatorChanges({ data }: { data: CalculatorData }) {
   </div>;
 }
 
-function GameDataSettings({ state, bundledBuild, calculatorData }: { state: GameDataState; bundledBuild: string; calculatorData: CalculatorData }) {
+interface IconSettings {
+  /** Objects shown with a picture now. */
+  shown: number;
+  /** Pictures imported from the game. */
+  available: number;
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+}
+
+function IconSetting({ icons }: { icons: IconSettings }) {
+  const status = icons.available === 0
+    ? 'None imported yet. Import Melvor2.pck above, or run npm run ingest, to read them from your install.'
+    : `${icons.available.toLocaleString()} pictures from your install. They are the game's own art, kept on this computer and never uploaded.`;
+  return <label className="setting-row" htmlFor="show-game-icons">
+    <span className="setting-copy"><strong>Show the game's icons</strong><small>{status}</small></span>
+    <input id="show-game-icons" className="setting-checkbox" type="checkbox" checked={icons.enabled} disabled={icons.available === 0}
+      onChange={(event) => icons.onToggle(event.target.checked)} />
+  </label>;
+}
+
+function GameDataSettings({ state, bundledBuild, calculatorData, icons }: { state: GameDataState; bundledBuild: string; calculatorData: CalculatorData; icons: IconSettings }) {
   const { active, packs, busy, error, lastImport } = state;
   const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -77,7 +97,7 @@ function GameDataSettings({ state, bundledBuild, calculatorData }: { state: Game
       >
         <Database size={21} />
         <strong>{busy ? 'Reading game data…' : 'Choose or drop Melvor2.pck'}</strong>
-        <span>or MelvorBase.json · only the data package is read</span>
+        <span>or MelvorBase.json · only the data package and item and monster pictures are read</span>
         <input type="file" accept=".pck,.json,application/json,application/octet-stream" onChange={handleFile} disabled={busy} />
       </label>
 
@@ -94,7 +114,9 @@ function GameDataSettings({ state, bundledBuild, calculatorData }: { state: Game
       {lastImport && <div className="game-data-changes" role="status">
         <strong>{lastImport.alreadyKnown ? `${lastImport.label} was already imported; it is now in use.` : `Imported ${lastImport.label}.`}</strong>
         {lastImport.changes && <ul>{lastImport.changes.map((line) => <li key={line}>{line}</li>)}</ul>}
+        {lastImport.icons ? <span>Read {lastImport.icons.toLocaleString()} icons from the pack.</span> : null}
       </div>}
+      <IconSetting icons={icons} />
 
       {packs.length > 0 && <ul className="game-data-list">
         {packs.map((pack) => <li key={pack.id}>

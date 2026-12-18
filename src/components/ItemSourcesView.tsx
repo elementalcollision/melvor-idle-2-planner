@@ -9,6 +9,7 @@ import { ProgressContext, shortId } from '../gamedata/requirements';
 import type { StoredGameData } from '../gamedata/store';
 import type { DecodedSave } from '../schemas/save';
 import { FamilyMap } from './FamilyMap';
+import { GameIcon } from './GameIcon';
 import { SetupPanel, SourceList } from './progress-ui';
 
 /** Item Sources shows a family ladder for a route detail of "family:<key>". */
@@ -78,12 +79,12 @@ function ItemSourcesView({ save, gameData, item, onSelectItem, onImportSave, onO
       </ul>}
       {matches.length > 0 && <ul className="item-matches">
         {matches.map((match) => <li key={match.id}>
-          <button type="button" className={match.id === selected ? 'selected' : ''} onClick={() => { onSelectItem(match.id); setQuery(''); }}>{match.name}</button>
+          <button type="button" className={match.id === selected ? 'selected' : ''} onClick={() => { onSelectItem(match.id); setQuery(''); }}><GameIcon id={match.id} size={18} />{match.name}</button>
         </li>)}
       </ul>}
       {selected && index && <>
         <div className="unlock-summary">
-          <span><strong>{index.itemName(selected)}</strong>item</span>
+          <span className="item-summary-name"><GameIcon id={selected} size={48} /><strong>{index.itemName(selected)}</strong>item</span>
           <span><strong>{banked.toLocaleString()}</strong>in your bank</span>
           <span><strong>{found === undefined ? '—' : found.toLocaleString()}</strong>found in total</span>
           <span><strong>{sources.filter((source) => source.access.status === 'met').length} / {sources.length}</strong>sources open to you</span>

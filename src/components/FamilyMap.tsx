@@ -2,6 +2,7 @@ import { Check, Lock } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import type { FamilyLadder, FamilyMember } from '../combat/families';
 import type { RankedSource } from '../gamedata/item-sources';
+import { GameIcon } from './GameIcon';
 import { formatChance, kindLabel } from './progress-ui';
 
 /** Which way of getting an item a card is coloured by: making it, stealing it, fighting for it, or anything else. */
@@ -90,7 +91,7 @@ export function FamilyMap({ ladder, levels, owned, sourceOf, selected, onOpenIte
                 : undefined;
               const extra = member.needs.filter((need) => !(need.skill === member.skill && need.level === member.level));
               return <li key={member.item} className={`family-card family-src-${group}${have ? ' owned' : ''}${member.item === selected ? ' selected' : ''}`}>
-                <button type="button" className="family-card-name" onClick={() => onOpenItem(member.item)}>{member.name}</button>
+                <button type="button" className="family-card-name" onClick={() => onOpenItem(member.item)}><GameIcon id={member.item} size={30} />{member.name}</button>
                 {extra.length > 0 && <span className="family-card-needs">
                   {extra.map((need) => <span key={need.skill} className={(levels[need.skill] ?? 1) >= need.level ? '' : 'unmet'}>{need.skill} {need.level}</span>)}
                 </span>}

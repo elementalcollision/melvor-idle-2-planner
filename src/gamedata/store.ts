@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
 // Keeps imported game data in IndexedDB, one entry per distinct game build,
-// so the planner can switch back if a new game version breaks something.
+// so the planner can switch back if a new game version breaks something. Icons
+// read from the player's own Melvor2.pck are kept here too, for the latest
+// import only; `npm run ingest` serves its own copy from public/game-data/icons/.
 
 import Dexie, { type Table } from 'dexie';
 import {
@@ -14,6 +16,8 @@ import {
   type GameDataSummary,
   type GameDataTypeChange,
 } from './game-data.ts';
+import { extractIcons, iconPaths, type IconManifest } from './icons.ts';
+import { readPckIndex } from './pck.ts';
 
 export interface StoredGameData {
   id: string;
@@ -25,13 +29,23 @@ export interface StoredGameData {
 
 export type GameDataInfo = Omit<StoredGameData, 'data'>;
 
+interface StoredIcon {
+  path: string;
+  blob: Blob;
+}
+
+/** Picture path in the game → a URL the page can show it from. */
+export type IconUrls = Map<string, string>;
+
 class GameDataDatabase extends Dexie {
   packs!: Table<StoredGameData, string>;
   settings!: Table<{ key: string; value: string }, string>;
+  icons!: Table<StoredIcon, string>;
 
   constructor(name: string) {
     super(name);
     this.version(1).stores({ packs: '&id, importedAt', settings: '&key' });
+    this.version(2).stores({ packs: '&id, importedAt', settings: '&key', icons: '&path' });
   }
 }
 
@@ -88,7 +102,42 @@ export class GameDataStore {
 
   async importFile(file: Blob & { name: string }) {
     const { bytes, kind, godotVersion } = await extractGameDataBytes(file);
-    return this.add(bytes, { kind, fileName: file.name, godotVersion });
+    const result = await this.add(bytes, { kind, fileName: file.name, godotVersion });
+    const icons = kind === 'pck' ? await this.saveIcons(file, result.pack.data) : null;
+    return { ...result, icons };
+  }
+
+  /** Replaces the stored icons with the pictures from this pack that the game data names. */
+  async saveIcons(pack: Blob, data: GameDataPackage): Promise<number> {
+    const index = await readPckIndex(pack);
+    const icons: StoredIcon[] = [];
+    await extractIcons(pack, index, iconPaths(data), (icon) => {
+      icons.push({ path: icon.path, blob: new Blob([icon.bytes as BlobPart], { type: icon.type }) });
+    });
+    await this.db.transaction('rw', this.db.icons, async () => {
+      await this.db.icons.clear();
+      await this.db.icons.bulkPut(icons);
+    });
+    return icons.length;
+  }
+
+  /**
+   * Where to show each icon from: the pictures `npm run ingest` saved, when the page is served with them, or else the
+   * ones kept from the last Melvor2.pck imported in this browser. Empty when there are none.
+   */
+  async iconUrls(baseUrl = `${import.meta.env.BASE_URL}game-data/`): Promise<IconUrls> {
+    try {
+      const response = await fetch(`${baseUrl}icons/index.json`, { cache: 'no-store' });
+      if (response.ok && response.headers.get('content-type')?.includes('json')) {
+        const manifest = (await response.json()) as IconManifest;
+        return new Map(Object.entries(manifest.files).map(([path, file]) => [path, `${baseUrl}icons/${file}`]));
+      }
+    } catch {
+      // No ingested icons; fall back to the browser's own.
+    }
+    const urls: IconUrls = new Map();
+    await this.db.icons.each((icon) => { urls.set(icon.path, URL.createObjectURL(icon.blob)); });
+    return urls;
   }
 
   /**

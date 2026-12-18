@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { StoredGameData } from '../gamedata/store';
 import type { Route } from '../navigation';
 import type { SearchEntry } from '../search-index';
+import { GameIcon } from './GameIcon';
 
 type SearchModule = typeof import('../search-index');
 
@@ -88,7 +89,7 @@ export default function GlobalSearch({ gameData, onNavigate }: { gameData: Store
         onClick={() => choose(entry)}
       >
         <span className={`global-search-kind ${entry.kind.toLowerCase()}`}>{entry.kind}</span>
-        <span className="global-search-label">{entry.label}</span>
+        <span className="global-search-label">{entry.kind === 'Item' && <GameIcon id={entry.key} size={16} />}{entry.label}</span>
         <span className="global-search-hint">{entry.hint}</span>
       </li>)}
     </ul>}
