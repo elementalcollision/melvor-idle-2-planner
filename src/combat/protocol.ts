@@ -3,6 +3,7 @@
 import type { CombatRates } from '../gamedata/combat-tasks.ts';
 import type { DecodedSave } from '../schemas/save.ts';
 import type { Analysis, Catalog, CombatOptions, Detail, ItemTiming, OverviewRow, PoolKind, Target } from './engine.ts';
+import type { AdviceTimes } from './advice-times.ts';
 import type { QuestTiming } from './quest-times.ts';
 import type { Setup } from './fighter.ts';
 
@@ -15,18 +16,19 @@ export type WorkerRequest =
   | Base & { type: 'overview'; tab: 'train' | 'dungeons' | 'slayer'; options: CombatOptions }
   | Base & { type: 'guildRates' }
   | Base & { type: 'acquire'; items: string[]; count?: number }
-  | Base & { type: 'questTimes' };
+  | Base & { type: 'questTimes' }
+  | Base & { type: 'adviceTimes'; combat: boolean };
 
 export type WorkerResponse =
   | { id: number; type: 'progress'; stage: string; fraction: number }
-  | { id: number; type: 'result'; result: Analysis | Detail | OverviewRow[] | Catalog | CombatRates | Record<string, ItemTiming> | Record<string, QuestTiming> }
+  | { id: number; type: 'result'; result: Analysis | Detail | OverviewRow[] | Catalog | CombatRates | Record<string, ItemTiming> | Record<string, QuestTiming> | AdviceTimes }
   | { id: number; type: 'error'; message: string };
 
 type Payload<T extends WorkerRequest['type']> = Omit<Extract<WorkerRequest, { type: T }>, keyof Base>;
 
 export type ResultOf<T extends WorkerRequest['type']> = T extends 'analyze' ? Analysis : T extends 'detail' ? Detail : T extends 'catalog' ? Catalog
   : T extends 'guildRates' ? CombatRates : T extends 'acquire' ? Record<string, ItemTiming>
-  : T extends 'questTimes' ? Record<string, QuestTiming> : OverviewRow[];
+  : T extends 'questTimes' ? Record<string, QuestTiming> : T extends 'adviceTimes' ? AdviceTimes : OverviewRow[];
 
 let saveIds = new WeakMap<DecodedSave, string>();
 let nextSave = 1;

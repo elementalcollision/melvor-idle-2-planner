@@ -8,6 +8,8 @@ import type { EquipItem } from './data';
 import { acquireTimes, analyze, catalog, CombatSession, defaultOptions, detail, overview } from './engine';
 import { combatLevel, guildRates } from './guild-rates';
 import { costKey, goalKey, questTimes } from './quest-times';
+import { adviceTimes, quickestWins, unlockKey } from './advice-times';
+import { buildAdvice } from '../gamedata/advisor';
 import { listQuests } from '../gamedata/quests';
 import type { EnemyFacts } from '../gamedata/combat-tasks';
 import { bonusesFor, collectBonuses } from '../gamedata/bonuses';
@@ -209,6 +211,34 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
     }
     if (left.length > 0) expect(timedParts, 'some quest part is timed').toBeGreaterThan(0);
   }, 120_000);
+
+  it.each(savePaths)('times the Next steps for %s', async (path) => {
+    const save = await decodeCompressedSave(new Uint8Array(readFileSync(path)), async (bytes) =>
+      new Uint8Array(zlib.brotliDecompressSync(bytes, { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH })));
+    const session = new CombatSession(parseGameData(new Uint8Array(readFileSync(dataPath!))), save);
+    const advice = buildAdvice(session.gameData, session.context);
+    const fast = adviceTimes(session, null);
+    const full = adviceTimes(session, guildRates(session));
+    expect([fast.combat, full.combat]).toEqual([false, true]);
+    expect(Object.keys(full.items).sort()).toEqual(advice.newItems.map((item) => item.id).sort());
+    expect(full.guilds.map((guild) => guild.entity).sort()).toEqual(advice.guilds.map((guild) => guild.guild.entity).sort());
+    for (const near of advice.nearUnlocks) {
+      const timing = full.unlocks[unlockKey(near.entry)];
+      expect(timing.blockers, near.entry.name).toHaveLength(near.blockers.length);
+      const open = timing.blockers.every((part) => part.hours !== null && !part.locked);
+      expect(timing.hours === null, near.entry.name).toBe(!open);
+      if (open) expect(timing.hours!).toBeCloseTo(timing.blockers.reduce((sum, part) => sum + part.hours!, 0), 6);
+      for (const [index, part] of timing.blockers.entries()) {
+        if (part.hours !== null) expect(part.hours, near.blockers[index].action).toBeGreaterThanOrEqual(0);
+        // Fights only time combat levels once the loadouts' rates are in.
+        if (fast.unlocks[unlockKey(near.entry)].blockers[index].how.startsWith('Timing fights')) expect(part.how.startsWith('Timing fights')).toBe(false);
+      }
+    }
+    const wins = quickestWins(advice, full);
+    expect(wins.length).toBeLessThanOrEqual(6);
+    for (let index = 1; index < wins.length; index++) expect(wins[index].hours).toBeGreaterThanOrEqual(wins[index - 1].hours);
+    for (const kind of ['quest', 'guild', 'unlock'] as const) expect(wins.filter((win) => win.kind === kind).length).toBeLessThanOrEqual(kind === 'unlock' ? 3 : 2);
+  }, 180_000);
 
   it.each(savePaths)('times combat guild tasks with your own loadouts for %s', async (path) => {
     const save = await decodeCompressedSave(new Uint8Array(readFileSync(path)), async (bytes) =>

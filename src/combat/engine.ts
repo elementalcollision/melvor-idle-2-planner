@@ -259,10 +259,14 @@ export class CombatSession {
     return recipes;
   }
 
+  /** Every bonus from the save: gear, guild ranks, purchases and the rest. */
+  allBonuses(): ActiveBonus[] {
+    return this.bonusMemo ??= collectBonuses(this.context);
+  }
+
   /** The bonuses from the save that apply to a skill. */
   bonusesFor(entity: string): ActiveBonus[] {
-    this.bonusMemo ??= collectBonuses(this.context);
-    return bonusesFor(this.bonusMemo, entity);
+    return bonusesFor(this.allBonuses(), entity);
   }
 
   /** A skill action's rates with the player's tools and bonuses, for working out gathering and Thieving times. */

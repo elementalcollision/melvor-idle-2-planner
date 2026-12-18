@@ -4,6 +4,7 @@
 import { Check, CircleHelp, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { SourceTiming } from '../combat/acquire';
+import type { PartTime, QuestTiming } from '../combat/quest-times';
 import { sourceKey, type RankedSource } from '../gamedata/item-sources';
 import type { CheckStatus, RequirementCheck, RequirementGroup } from '../gamedata/requirements';
 
@@ -54,6 +55,23 @@ export const kindLabel: Record<RankedSource['kind'], string> = {
 /** How long one takes, for a source list: "now", "12 s", "1 h 4 min". */
 export function timeText(hours: number): string {
   return hours <= 0 ? 'now' : formatHours(hours * 3_600_000);
+}
+
+/** How long a quest goal, hand-in or other step has left, or why it has no time. */
+export function PartTimeLine({ part }: { part: PartTime | undefined }) {
+  if (!part) return null;
+  if (part.locked) return <small className="quest-part-time locked" title={part.how}>Not open yet: {part.how}</small>;
+  if (part.hours === null) return <small className="quest-part-time untimed" title={part.how}>No time: {part.how}</small>;
+  return <small className="quest-part-time" title={part.how}>
+    {part.hours <= 0 ? 'Ready now' : <>{part.materials ? 'At least' : 'About'} <strong>{timeText(part.hours)}</strong></>}: {part.how}
+  </small>;
+}
+
+/** "about 25 min left", and how many parts have no time, for a quest heading or its body. */
+export function timeLeftText(timing: QuestTiming): string | null {
+  const rest = timing.locked + timing.untimed;
+  if (timing.timed === 0) return rest > 0 ? `${rest} part${rest === 1 ? '' : 's'} not timed` : null;
+  return `about ${timeText(timing.hours)} left${rest > 0 ? `, ${rest} part${rest === 1 ? '' : 's'} not timed` : ''}`;
 }
 
 /** The time cell of a source: how long the wanted number take from it, or why it cannot be timed. */
