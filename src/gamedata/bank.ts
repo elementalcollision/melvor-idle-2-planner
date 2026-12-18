@@ -11,6 +11,8 @@
 //   (ingredients). A tab can collect skills, and new items go to a tab that
 //   collects one of their tags.
 
+import { combatData, type EquipItem } from '../combat/data';
+import { dominates, isPlain } from '../combat/search';
 import type { DecodedSave } from '../schemas/save';
 import type { GameDataPackage, GameObject } from './game-data';
 import { huntingCatalog } from './hunting';
@@ -51,12 +53,14 @@ export interface BankSpace {
   free: number | null;
   /** Slots added by upgrades already bought. */
   boughtSlots: number;
+  /** GP in your wallet. */
+  gp: number;
   /** Upgrades not yet bought: those you can buy now first, cheapest per slot first. */
   upgrades: BankUpgrade[];
 }
 
 /** What a banked item is for, in the order the planner checks. */
-export type BankRole = 'quest' | 'key' | 'now' | 'later' | 'gear' | 'tool' | 'consumable' | 'open' | 'keepsake' | 'sell';
+export type BankRole = 'quest' | 'key' | 'now' | 'later' | 'gear' | 'tool' | 'consumable' | 'open' | 'keepsake' | 'outgrown' | 'sell';
 
 export const BANK_ROLES: Record<BankRole, { label: string; hint: string; keep: boolean }> = {
   quest: { label: 'Quest hand-ins', hint: 'Handed in for a quest you have not finished.', keep: true },
@@ -68,6 +72,7 @@ export const BANK_ROLES: Record<BankRole, { label: string; hint: string; keep: b
   consumable: { label: 'Consumables', hint: 'Food, potions, bait, traps and compost.', keep: true },
   open: { label: 'To open', hint: 'Chests, nests and finds to open.', keep: true },
   keepsake: { label: 'Collectables', hint: 'Rare collectables from hunting, thieving and other skills.', keep: true },
+  outgrown: { label: 'Outgrown gear', hint: 'You have gear for the same slot that is at least as good on every stat, and you can wear it. Gear with special effects or set bonuses is never counted as outgrown.', keep: false },
   sell: { label: 'No use left', hint: 'Nothing in the game uses it. Mastery Guild tasks count items you gain, not items you keep, so selling does not undo them.', keep: false },
 };
 
@@ -93,7 +98,7 @@ export interface EmptyPlaceholder {
   name: string;
   tab: number;
   /** `worn`: gear or tools you have on, which come back to this slot. */
-  verdict: 'worn' | 'useful' | 'spare' | 'no use';
+  verdict: 'worn' | 'useful' | 'spare' | 'outgrown' | 'no use';
   reason: string;
 }
 
@@ -204,6 +209,7 @@ export function bankSpace(data: GameDataPackage, context: ProgressContext): Bank
     emptyPlaceholders: Math.max(0, used - holding),
     free: capacity === null ? null : capacity - used,
     boughtSlots,
+    gp,
     upgrades,
   };
 }
@@ -319,6 +325,35 @@ export function bankClassifier(data: GameDataPackage, context: ProgressContext):
   };
   const roles = new Map<string, { role: BankRole; reason: string }>();
 
+  // Gear you have outgrown: something you own for the same slot is at least as good on every
+  // stat and you can wear it. Only plain gear counts (no special effects, attacks or set bonus),
+  // weapons only against weapons of the same type, element and ammo, and never stacked ammo.
+  const combat = combatData(data);
+  const owned = new Set<string>([
+    ...Object.entries(save.bank.items).filter(([, quantity]) => quantity > 0).map(([id]) => shortId(id)),
+    ...worn.keys(),
+  ]);
+  const ownedGear = [...owned].map((id) => combat.equipment.get(id)).filter((gear): gear is EquipItem => gear !== undefined);
+  const wearable = new Map<string, boolean>();
+  const canWear = (gear: EquipItem) => {
+    if (!wearable.has(gear.id)) wearable.set(gear.id, evaluateRequirements(gear.requirements.raw, context).status === 'met');
+    return wearable.get(gear.id)!;
+  };
+  const sameKind = (a: EquipItem, b: EquipItem) => {
+    if (a.slot !== b.slot) return false;
+    if (!a.weapon || !b.weapon) return !a.weapon && !b.weapon;
+    return a.weapon.type === b.weapon.type && a.weapon.requiredAmmo === b.weapon.requiredAmmo
+      && a.weapon.elements.every((element) => b.weapon!.elements.includes(element));
+  };
+  const outgrownBy = (id: string): string | null => {
+    const gear = combat.equipment.get(id);
+    if (!gear || gear.stackable || !isPlain(gear) || combat.setsByItem.has(id) || worn.has(id)) return null;
+    const better = ownedGear.find((other) => other.id !== id && sameKind(gear, other) && dominates(other, gear)
+      // Two items with the same stats: keep one of them.
+      && (!dominates(gear, other) || other.id < id) && canWear(other));
+    return better?.id ?? null;
+  };
+
   const decide = (id: string): { role: BankRole; reason: string } => {
     const item = index.item(id);
     const uses = index.uses(id);
@@ -334,7 +369,11 @@ export function bankClassifier(data: GameDataPackage, context: ProgressContext):
     const animals = bait.get(id);
     if (animals) return { role: 'consumable', reason: `Hunting bait for ${animals[0]}${animals.length > 1 ? ` and ${animals.length - 1} more` : ''}` };
     const capabilities = Object.keys((item?.Capabilities as Record<string, unknown> | undefined) ?? {}).map(shortId);
-    if (capabilities.includes('Equipment')) return { role: 'gear', reason: gearReason(item!, context) };
+    if (capabilities.includes('Equipment')) {
+      const better = outgrownBy(id);
+      if (better) return { role: 'outgrown', reason: `Your ${context.name('Item', better)} is as good or better on every stat` };
+      return { role: 'gear', reason: gearReason(item!, context) };
+    }
     if (capabilities.includes('Toolbelt')) return { role: 'tool', reason: 'Toolbelt item' };
     if (capabilities.includes('Openable')) return { role: 'open', reason: 'Open it for what is inside' };
     if (capabilities.length > 0) return { role: 'consumable', reason: capabilities.map((name) => name.replace(/([a-z])([A-Z])/g, '$1 $2')).join(', ') };
@@ -361,7 +400,9 @@ export function bankClassifier(data: GameDataPackage, context: ProgressContext):
     const wornAt = worn.get(id);
     if (wornAt) return { verdict: 'worn' as const, reason: wornAt };
     const { role, reason } = classify(id);
-    return { verdict: role === 'sell' || role === 'keepsake' ? 'no use' as const : role === 'gear' || role === 'tool' ? 'spare' as const : 'useful' as const, reason };
+    const verdict = role === 'sell' || role === 'keepsake' ? 'no use' as const : role === 'outgrown' ? 'outgrown' as const
+      : role === 'gear' || role === 'tool' ? 'spare' as const : 'useful' as const;
+    return { verdict, reason };
   };
   return { classify, verdict };
 }

@@ -55,11 +55,12 @@ export const levelsMet = (requirements: Requirements, levels: Record<string, num
 const LOWER_IS_BETTER = /Interval/;
 
 /** Whether a carries nothing but stats, so a stronger plain item in the same slot can replace it. */
-function isPlain(item: EquipItem): boolean {
+export function isPlain(item: EquipItem): boolean {
   return item.block.bonuses.length === 0 && item.block.effects.length === 0 && item.attacks.length === 0 && item.consumes.length === 0;
 }
 
-function dominates(better: EquipItem, worse: EquipItem): boolean {
+/** Whether a plain item is at least as good as another on every stat and fills no slot the other leaves free. */
+export function dominates(better: EquipItem, worse: EquipItem): boolean {
   if (!isPlain(better) || better.occupies.some((slot) => !worse.occupies.includes(slot))) return false;
   if (better.ammoType !== worse.ammoType) return false;
   if (better.power < worse.power || better.protection < worse.protection) return false;

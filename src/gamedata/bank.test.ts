@@ -3,11 +3,12 @@ import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { decodeCompressedSave } from '../save/decoder';
 import type { DecodedSave } from '../schemas/save';
-import { BASE_BANK_SLOTS, bankClassifier, bankReport, bankSlotsFrom } from './bank';
+import { BASE_BANK_SLOTS, bankClassifier, bankReport, bankSlotsFrom, wornItems } from './bank';
 import {
   BankStringError, configEffect, configFromSave, readBankString, routeItem, writeBankString, type BankConfig,
 } from './bank-config';
-import { CUSTOM_SORT, rebuildTabs, tidyPlaceholders } from './bank-layout';
+import { CUSTOM_SORT, lockNeeded, rebuildTabs, sortIntoTabs, tidyPlaceholders } from './bank-layout';
+import { roomPlan } from './bank-room';
 import { parseGameData, type GameDataPackage } from './game-data';
 import { ProgressContext } from './requirements';
 
@@ -243,16 +244,16 @@ describe('bank layouts', () => {
   });
 
   it('turns off placeholders that hold a slot for nothing, keeping worn and locked ones', () => {
-    const tidy = tidyPlaceholders(current, save, classifier, { noUse: true, spare: false, worn: false });
+    const tidy = tidyPlaceholders(current, save, classifier, { noUse: true, spare: false, worn: false, outgrown: false });
     const off = tidy.items.filter((entry, i) => entry.placeholder !== current.items[i].placeholder).map((entry) => entry.item);
     expect(off).toEqual(['Ash', 'Junk', 'Junk2', 'Hook', 'WandCollectable', 'Map']);
     expect(tidy.tabs).toEqual(current.tabs);
     const effect = configEffect({ ...tidy, items: tidy.items.filter((entry) => entry.item !== 'Junk2') }, data, save);
     expect(effect).toMatchObject({ freed: [], placeholdersOff: 5 });
     const locked = { ...current, items: current.items.map((entry) => (entry.item === 'Ash' ? { ...entry, locked: true } : entry)) };
-    expect(tidyPlaceholders(locked, save, classifier, { noUse: true, spare: true, worn: false }).items.find((entry) => entry.item === 'Ash')?.placeholder).toBe(true);
+    expect(tidyPlaceholders(locked, save, classifier, { noUse: true, spare: true, worn: false, outgrown: false }).items.find((entry) => entry.item === 'Ash')?.placeholder).toBe(true);
     // Worn items' empty placeholders can go too; they come back to the tab the layout gives them.
-    const worn = tidyPlaceholders(current, save, classifier, { noUse: false, spare: false, worn: true });
+    const worn = tidyPlaceholders(current, save, classifier, { noUse: false, spare: false, worn: true, outgrown: false });
     expect(worn.items.filter((entry) => !entry.placeholder).map((entry) => entry.item)).toEqual(['Axe', 'BankBox']);
   });
 
@@ -277,7 +278,7 @@ describe('bank layouts', () => {
 
   it('fits a tab limit by sharing tabs, and can put items to sell last', () => {
     const rebuilt = rebuildTabs(current, data, save, classifier, { maxTabs: 2, gearApart: false, sellApart: true, orderByUse: false });
-    expect(rebuilt.tabs.map((tab) => tab.label)).toEqual(['Woodcutting', 'Other', 'No use left']);
+    expect(rebuilt.tabs.map((tab) => tab.label)).toEqual(['Woodcutting', 'Other', 'To sell']);
     expect(rebuilt.sorting).toBe(current.sorting);
     expect(rebuilt.items.filter((entry) => entry.tab === 2).map((entry) => entry.item)).toEqual(['Ash', 'Junk', 'Hook', 'WandCollectable', 'Map'].filter((item) => classifier.classify(item).role === 'sell'));
     const merged = rebuildTabs(current, data, save, classifier, { maxTabs: 1, gearApart: false, sellApart: false, orderByUse: false });
@@ -311,6 +312,17 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('bank r
     for (const entry of report.entries) roles[entry.role] = (roles[entry.role] ?? 0) + 1;
     console.info(JSON.stringify({ version: real.version, space: { ...space, upgrades: space.upgrades.length }, roles, tabs: report.tabs.length }));
 
+    // Outgrown gear is never worn, and the plan adds up.
+    const worn = wornItems(real, new ProgressContext(real, gameData!));
+    for (const entry of report.entries.filter((item) => item.role === 'outgrown')) expect(worn.has(entry.item), entry.item).toBe(false);
+    const plan = roomPlan(report);
+    expect(plan.slots).toBe(plan.steps.reduce((sum, step) => sum + step.slots, 0));
+    expect(plan.steps.find((step) => step.kind === 'noUse')?.slots ?? 0).toBe(roles.sell ?? 0);
+    expect(plan.steps.find((step) => step.kind === 'outgrown')?.slots ?? 0).toBe(roles.outgrown ?? 0);
+    const upgrades = plan.steps.find((step) => step.kind === 'upgrades');
+    if (upgrades) expect(-upgrades.gp).toBeLessThanOrEqual(space.gp + plan.steps.reduce((sum, step) => sum + Math.max(0, step.gp), 0));
+    if (space.free !== null) expect(plan.steps.at(-1)?.freeAfter ?? space.free).toBe(space.free + plan.slots);
+
     // The layout string: the bank as it stands reads back unchanged and would change nothing.
     const current = configFromSave(real, 'Test');
     if (!current) return;
@@ -318,9 +330,17 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('bank r
     expect(configEffect(current, gameData!, real)).toMatchObject({ sameAsBank: true, notListed: [], freed: [], usedAfter: space.used });
     const context = new ProgressContext(real, gameData!);
     const classifier = bankClassifier(gameData!, context);
-    const tidy = configEffect(tidyPlaceholders(current, real, classifier, { noUse: true, spare: true, worn: true }), gameData!, real);
+    const tidy = configEffect(tidyPlaceholders(current, real, classifier, { noUse: true, spare: true, worn: true, outgrown: true }), gameData!, real);
     expect(tidy.freed.length).toBeLessThanOrEqual(space.emptyPlaceholders);
     expect(tidy.usedAfter).toBe(space.used - tidy.freed.length);
+    // Sorting keeps the tabs and leaves no item that would jump tabs; locking takes every quest hand-in and key.
+    const sorted = sortIntoTabs(current, gameData!);
+    expect(sorted.tabs).toEqual(current.tabs);
+    expect(configEffect(sorted, gameData!, real).rerouted).toEqual([]);
+    const locked = lockNeeded(current, real, classifier, { using: false, unlockRest: false });
+    for (const entry of locked.items) {
+      if (['quest', 'key'].includes(classifier.classify(entry.item).role)) expect(entry.locked, entry.item).toBe(true);
+    }
     for (const maxTabs of [6, 12, 50]) {
       const rebuilt = rebuildTabs(current, gameData!, real, classifier, { maxTabs, gearApart: maxTabs > 6, sellApart: true, orderByUse: true });
       expect(rebuilt.tabs.length).toBeLessThanOrEqual(maxTabs);

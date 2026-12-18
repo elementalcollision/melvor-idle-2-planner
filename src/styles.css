@@ -1416,6 +1416,27 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .bank-string-actions small { color: var(--muted); font: 10px var(--mono); }
 .bank-steps { margin: 0; padding-left: 18px; list-style: decimal; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .bank-layout-subhead { margin: 18px 0 0; color: var(--soft); font-size: 12px; font-weight: 600; }
+.bank-room-steps { display: grid; margin: 4px 0 0; padding: 0; list-style: none; counter-reset: room; }
+.bank-room-steps > li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 6px 14px; padding: 12px 0; border-top: 1px solid var(--line); counter-increment: room; }
+.bank-room-steps > li:first-child { border-top: 0; }
+.bank-room-steps > li::before { content: counter(room); grid-row: 1 / span 3; color: var(--lime); font: 500 14px/1.2 var(--mono); }
+.bank-room-step-text { display: grid; gap: 4px; min-width: 0; font-size: 11px; line-height: 1.45; }
+.bank-room-step-text strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.bank-room-step-text p { margin: 0; color: var(--soft); }
+.bank-room-step-text .bank-room-catch { padding-left: 10px; border-left: 2px solid var(--warn); }
+.bank-room-figures { display: grid; justify-items: end; align-content: start; gap: 2px; font: 500 11px var(--mono); white-space: nowrap; }
+.bank-room-figures .slots { color: var(--lime); font-size: 13px; }
+.bank-room-figures .gp { color: var(--good); }
+.bank-room-figures .gp.spend { color: var(--warn); }
+.bank-room-figures .after { color: var(--muted); font-size: 10px; }
+.bank-room-bar { grid-column: 2 / -1; display: flex; height: 6px; background: #111411; border: 1px solid #2e352e; }
+.bank-room-bar > span { flex: none; height: 100%; }
+.bank-room-bar > span:first-child { background: var(--lime-dim); }
+.bank-room-bar > span + span { background: var(--lime); }
+.bank-room .bank-verdict { grid-column: 2 / -1; margin-top: 0; }
+.bank-room-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.bank-room-actions .secondary-button { gap: 6px; }
+.bank-room-actions small { color: var(--muted); font-size: 10px; }
 @media (max-width: 760px) {
   .bank-entry { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; }
   .bank-entry-role { grid-column: 1; grid-row: 2; }
@@ -1425,4 +1446,7 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
   .bank-layout-grid { grid-template-columns: minmax(0, 1fr); }
   .bank-layout-options { margin-left: 20px; }
   .bank-select, .bank-name { grid-template-columns: 56px minmax(0, 1fr); }
+  .bank-room-steps > li { grid-template-columns: 18px minmax(0, 1fr); }
+  .bank-room-steps > li::before { grid-row: 1 / span 4; }
+  .bank-room-figures { grid-column: 2; display: flex; flex-wrap: wrap; justify-items: start; gap: 4px 12px; }
 }

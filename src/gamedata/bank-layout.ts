@@ -18,6 +18,8 @@ export interface TidyOptions {
   spare: boolean;
   /** Empty placeholders of what you wear or keep in a toolbelt; it comes back to the same tab. */
   worn: boolean;
+  /** Gear you have outgrown: placeholders off, held or not, so selling it frees the slot. */
+  outgrown: boolean;
 }
 
 /** Turns placeholder flags off where keeping the slot does nothing for you. Tabs and order stay. */
@@ -29,8 +31,53 @@ export function tidyPlaceholders(config: BankConfig, save: DecodedSave, classifi
       if (!entry.placeholder || entry.locked) return entry;
       const { verdict } = classifier.verdict(entry.item);
       const empty = !held.has(entry.item);
-      const drop = (options.noUse && verdict === 'no use') || (empty && options.spare && verdict === 'spare') || (empty && options.worn && verdict === 'worn');
+      const drop = (options.noUse && verdict === 'no use') || (options.outgrown && verdict === 'outgrown')
+        || (empty && options.spare && verdict === 'spare') || (empty && options.worn && verdict === 'worn');
       return drop ? { ...entry, placeholder: false } : entry;
+    }),
+  };
+}
+
+/** Keeps your tabs and moves each item to the tab the game sends it to: the first tab collecting one of its
+ * skills. Items no tab collects stay where they are. Fixes items that would jump tabs after running out. */
+export function sortIntoTabs(config: BankConfig, data: GameDataPackage): BankConfig {
+  const index = itemIndex(data);
+  const order = bankSkills(data);
+  const known = order ? new Set(order) : null;
+  // The game drops affinities for skills its bank doesn't know, so route as it would.
+  const tabs = config.tabs.map((tab) => ({ ...tab, affinities: tab.affinities.filter((affinity) => !known || known.has(affinity.tag)) }));
+  return {
+    ...config,
+    items: config.items.map((entry) => {
+      const route = routeItem(tabs, itemSkills(index.item(entry.item), known));
+      return route === null || route === entry.tab ? entry : { ...entry, tab: route };
+    }),
+  };
+}
+
+export interface LockOptions {
+  /** Also lock ingredients, consumables and chests: items you still use but might sell some of. */
+  using: boolean;
+  /** Unlock everything else. */
+  unlockRest: boolean;
+}
+
+const MUST_KEEP = new Set<BankRole>(['quest', 'key', 'keepsake']);
+const STILL_USED = new Set<BankRole>(['now', 'later', 'consumable', 'open']);
+
+/** Locks items you must keep: quest hand-ins, keys, what you wear and collectables, and with `using` items you
+ * still use. In the game a locked item can't be sold, and selling selected items skips it. Empty placeholders
+ * that are being removed are left alone. */
+export function lockNeeded(config: BankConfig, save: DecodedSave, classifier: BankClassifier, options: LockOptions): BankConfig {
+  const held = new Set(bankStacks(save).filter((stack) => stack.quantity > 0).map((stack) => stack.item));
+  return {
+    ...config,
+    items: config.items.map((entry) => {
+      if (!held.has(entry.item) && !entry.placeholder) return entry;
+      const role = classifier.classify(entry.item).role;
+      const need = classifier.verdict(entry.item).verdict === 'worn' || MUST_KEEP.has(role) || (options.using && STILL_USED.has(role));
+      const locked = need || (entry.locked && !options.unlockRest);
+      return locked === entry.locked ? entry : { ...entry, locked };
     }),
   };
 }
@@ -41,7 +88,7 @@ export interface RebuildOptions {
   /** Gear and lasting toolbelt tools in tabs of their own, rather than with the skill that makes them.
    * Toolbelt items the game uses up (potions, catalysts) stay with their skill. */
   gearApart: boolean;
-  /** Items nothing uses in a last tab, ready to sell. */
+  /** Items nothing uses and gear you have outgrown in a last tab, ready to sell. */
   sellApart: boolean;
   /** Order each tab by what its items are for, and switch the bank to custom sort so the order holds. */
   orderByUse: boolean;
@@ -52,10 +99,10 @@ export const CUSTOM_SORT = 7;
 
 type Group = { key: string; skills: string[]; items: string[] };
 
-const FIXED_LABELS: Record<string, string> = { gear: 'Gear', tools: 'Tools', other: 'Other', sell: 'No use left' };
+const FIXED_LABELS: Record<string, string> = { gear: 'Gear', tools: 'Tools', other: 'Other', sell: 'To sell' };
 const FIXED_ORDER = ['gear', 'tools', 'other', 'sell'];
 const BROAD_SKILLS = new Set(['Shop', 'Thieving', 'Combat', 'Bank']);
-const ROLE_ORDER: BankRole[] = ['now', 'later', 'quest', 'key', 'consumable', 'open', 'gear', 'tool', 'keepsake', 'sell'];
+const ROLE_ORDER: BankRole[] = ['now', 'later', 'quest', 'key', 'consumable', 'open', 'gear', 'tool', 'keepsake', 'outgrown', 'sell'];
 
 function skillLabel(skills: string[]): string {
   if (skills.length === 1) return skills[0];
@@ -84,7 +131,7 @@ export function rebuildTabs(config: BankConfig, data: GameDataPackage, save: Dec
 
   const fixedGroup = (id: string): string | null => {
     const role = classifier.classify(id).role;
-    if (options.sellApart && role === 'sell') return 'sell';
+    if (options.sellApart && (role === 'sell' || role === 'outgrown')) return 'sell';
     if (options.gearApart) {
       const capabilities = (index.item(id)?.Capabilities as Record<string, { ConsumesOn?: unknown } | undefined> | undefined) ?? {};
       const has = (name: string) => Object.keys(capabilities).some((key) => shortId(key) === name);
