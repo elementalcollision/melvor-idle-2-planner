@@ -767,21 +767,24 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .family-src-thieving { --src: var(--src-thieving); }
 .family-src-combat { --src: var(--src-combat); }
 .family-src-other { --src: var(--src-other); }
-.family-track-wrap { overflow-x: auto; padding-bottom: 6px; scrollbar-color: var(--line) transparent; }
-.family-track { display: flex; align-items: stretch; margin: 0; padding: 0; list-style: none; }
-.family-tier { flex: 0 0 186px; min-width: 0; padding-right: 12px; }
-.family-tier-head { position: relative; display: flex; gap: 6px; align-items: center; height: 22px; padding-left: 14px; color: var(--muted); font: 10px var(--mono); }
-.family-tier-head::before { position: absolute; top: 50%; left: 0; width: 8px; height: 8px; margin-top: -4px; border: 1px solid var(--muted); border-radius: 50%; content: ""; }
-.family-tier-head::after { flex: 1; margin-right: -12px; border-top: 1px dashed var(--line); content: ""; }
-.family-tier-head em { padding: 1px 5px; color: #101210; background: var(--lime); font: 600 9px var(--mono); font-style: normal; }
-.family-tier.reached .family-tier-head { color: var(--soft); }
-.family-tier.reached .family-tier-head::before { background: var(--lime-dim); border-color: var(--lime-dim); }
-.family-tier.reached .family-tier-head::after { border-top: 1px solid var(--lime-dim); }
-.family-tier.next .family-tier-head { color: var(--lime); }
-.family-tier.next .family-tier-head::before { border-color: var(--lime); box-shadow: 0 0 0 3px rgb(201 239 118 / 16%); }
-.family-tier.later { opacity: .62; }
-.family-cards { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
-.family-card { display: grid; gap: 3px; padding: 8px 9px; background: var(--surface-raised); border: 1px solid var(--line); border-left: 3px solid var(--src); }
+.family-ladder { --rail: 96px; margin: 4px 0 0; padding: 0; list-style: none; }
+.family-step, .family-you { position: relative; display: grid; grid-template-columns: 74px minmax(0, 1fr); column-gap: 44px; padding-bottom: 16px; }
+/* The rail: a line down the ladder and a node at each level. */
+.family-step::before, .family-you::before { position: absolute; top: 0; bottom: 0; left: var(--rail); width: 2px; margin-left: -1px; background: var(--lime-dim); content: ""; }
+.family-step.next::before, .family-step.later::before, .family-more::before { background: repeating-linear-gradient(var(--line) 0 4px, transparent 4px 8px); }
+.family-ladder > li:last-child::before { bottom: auto; height: 12px; }
+.family-step::after { position: absolute; top: 5px; left: var(--rail); width: 10px; height: 10px; margin-left: -5px; background: var(--surface-raised); border: 1px solid var(--muted); border-radius: 50%; content: ""; }
+.family-step.reached::after { background: var(--lime-dim); border-color: var(--lime-dim); }
+.family-step.next::after { background: var(--page, #101210); border: 2px solid var(--lime); box-shadow: 0 0 0 4px rgb(201 239 118 / 14%); }
+.family-more::after { display: none; }
+.family-step-level { display: grid; align-content: start; justify-items: end; gap: 1px; color: var(--muted); font: 9px var(--mono); }
+.family-step-level strong { color: var(--soft); font: 600 17px/1 var(--mono); }
+.family-step-level em { margin-top: 4px; padding: 1px 5px; color: #101210; background: var(--lime); font: 600 9px var(--mono); font-style: normal; }
+.family-step.next .family-step-level strong { color: var(--lime); }
+.family-step.later .family-step-level strong { color: var(--muted); }
+.family-step.later .family-cards { opacity: .62; }
+.family-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.family-card { display: grid; gap: 3px; align-content: start; padding: 8px 9px; background: var(--surface-raised); border: 1px solid var(--line); border-left: 3px solid var(--src); }
 .family-card.selected { outline: 1px solid var(--lime); outline-offset: 1px; }
 .family-card-name { padding: 0; color: var(--text); background: none; border: 0; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
 .family-card-name:hover { color: var(--lime); }
@@ -791,13 +794,18 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .family-card-state { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); font-size: 10px; line-height: 1.35; }
 .family-card-state.owned { color: var(--good); }
 .family-card-state.locked { color: var(--warn); }
-.family-you { display: flex; flex: 0 0 40px; flex-direction: column; align-items: center; margin-right: 12px; color: var(--lime); font: 9px var(--mono); list-style: none; }
-.family-you strong { font: 600 13px var(--mono); }
-.family-you::after { flex: 1; width: 2px; margin-top: 4px; background: linear-gradient(var(--lime), transparent); content: ""; }
-.family-more { display: flex; flex: 0 0 150px; align-items: flex-start; padding-top: 28px; }
-.family-more button, .family-less { padding: 8px 10px; color: var(--soft); background: var(--surface); border: 1px dashed var(--line); font-size: 11px; text-align: left; cursor: pointer; }
-.family-more button:hover, .family-less:hover { color: var(--lime); border-color: var(--lime-dim); }
-.family-less { margin-top: 10px; }
+.family-you { align-items: center; color: var(--lime); }
+.family-you .family-step-level, .family-you .family-step-level strong { color: var(--lime); }
+.family-you::after { position: absolute; top: 50%; left: var(--rail); width: 14px; height: 14px; margin: -15px 0 0 -7px; background: var(--lime); border-radius: 50%; box-shadow: 0 0 0 4px rgb(201 239 118 / 18%); content: ""; }
+.family-you p { display: flex; gap: 10px; align-items: center; margin: 0 0 0 0; font-size: 11px; }
+.family-you p::after { flex: 1; border-top: 1px solid var(--lime-dim); content: ""; }
+.family-more button { padding: 8px 10px; color: var(--soft); background: var(--surface); border: 1px dashed var(--line); font-size: 11px; text-align: left; cursor: pointer; justify-self: start; }
+.family-more button:hover { color: var(--lime); border-color: var(--lime-dim); }
+@media (max-width: 700px) {
+  .family-ladder { --rail: 60px; }
+  .family-step, .family-you { grid-template-columns: 44px minmax(0, 1fr); column-gap: 32px; }
+  .family-cards { grid-template-columns: minmax(0, 1fr); }
+}
 
 .hunting-finds { display: grid; gap: 4px; margin: 10px 0 0; padding: 0; list-style: none; }
 .hunting-finds > li { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 4px 10px; align-items: baseline; padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); font-size: 11px; }
