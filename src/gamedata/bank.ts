@@ -285,10 +285,17 @@ function describeUse(use: ItemUse): string {
   return use.skill ? `${use.skill}: ${use.name}` : use.name;
 }
 
-export function bankReport(data: GameDataPackage, context: ProgressContext): BankReport {
+export interface BankClassifier {
+  /** What an item is for, whether or not it is in the bank. */
+  classify(id: string): { role: BankRole; reason: string };
+  /** For an empty placeholder: whether it is worth keeping. */
+  verdict(id: string): { verdict: EmptyPlaceholder['verdict']; reason: string };
+}
+
+/** Says what any item is for, from the game data and this save's progress. */
+export function bankClassifier(data: GameDataPackage, context: ProgressContext): BankClassifier {
   const save = context.save;
   const index = itemIndex(data);
-  const space = bankSpace(data, context);
   const worn = wornItems(save, context);
   const { keys, found } = itemRequirements(data, context);
   const bait = huntingBait(data, context);
@@ -310,8 +317,9 @@ export function bankReport(data: GameDataPackage, context: ProgressContext): Ban
     access.set(key, open);
     return open;
   };
+  const roles = new Map<string, { role: BankRole; reason: string }>();
 
-  const classify = (id: string): { role: BankRole; reason: string } => {
+  const decide = (id: string): { role: BankRole; reason: string } => {
     const item = index.item(id);
     const uses = index.uses(id);
     const quest = uses.find((use) => use.type === 'Quest' && !['complete', 'finished'].includes(quests.get(use.id)?.status ?? 'complete'));
@@ -342,6 +350,28 @@ export function bankReport(data: GameDataPackage, context: ProgressContext): Ban
     return { role: 'sell', reason: 'Nothing uses it' };
   };
 
+  const classify = (id: string) => {
+    const known = roles.get(id);
+    if (known) return known;
+    const result = decide(id);
+    roles.set(id, result);
+    return result;
+  };
+  const verdict = (id: string) => {
+    const wornAt = worn.get(id);
+    if (wornAt) return { verdict: 'worn' as const, reason: wornAt };
+    const { role, reason } = classify(id);
+    return { verdict: role === 'sell' || role === 'keepsake' ? 'no use' as const : role === 'gear' || role === 'tool' ? 'spare' as const : 'useful' as const, reason };
+  };
+  return { classify, verdict };
+}
+
+export function bankReport(data: GameDataPackage, context: ProgressContext): BankReport {
+  const save = context.save;
+  const index = itemIndex(data);
+  const space = bankSpace(data, context);
+  const { classify, verdict } = bankClassifier(data, context);
+
   const layout = save.bank.layout;
   const stacks = layout
     ? layout.tabs.flatMap((tab, tabIndex) => tab.stacks.map((stack) => ({ ...stack, tab: tabIndex as number | null })))
@@ -354,14 +384,7 @@ export function bankReport(data: GameDataPackage, context: ProgressContext): Ban
     const name = context.name('Item', stack.item);
     const { role, reason } = classify(stack.item);
     if (stack.quantity <= 0) {
-      const wornAt = worn.get(stack.item);
-      empty.push({
-        item: stack.item,
-        name,
-        tab: stack.tab ?? 0,
-        verdict: wornAt ? 'worn' : role === 'sell' || role === 'keepsake' ? 'no use' : role === 'gear' || role === 'tool' ? 'spare' : 'useful',
-        reason: wornAt ?? reason,
-      });
+      empty.push({ item: stack.item, name, tab: stack.tab ?? 0, ...verdict(stack.item) });
       continue;
     }
     // The game keeps one stack per item; merge any duplicates an older layout left.

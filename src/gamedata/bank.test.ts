@@ -3,7 +3,11 @@ import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { decodeCompressedSave } from '../save/decoder';
 import type { DecodedSave } from '../schemas/save';
-import { BASE_BANK_SLOTS, bankReport, bankSlotsFrom } from './bank';
+import { BASE_BANK_SLOTS, bankClassifier, bankReport, bankSlotsFrom } from './bank';
+import {
+  BankStringError, configEffect, configFromSave, readBankString, routeItem, writeBankString, type BankConfig,
+} from './bank-config';
+import { CUSTOM_SORT, rebuildTabs, tidyPlaceholders } from './bank-layout';
 import { parseGameData, type GameDataPackage } from './game-data';
 import { ProgressContext } from './requirements';
 
@@ -17,7 +21,10 @@ const sells = (value: number) => ({ Currency: M('GoldPieces'), Quantity: value }
 
 const data: GameDataPackage = {
   Namespace: 'MelvorBase',
-  EntityConfig: { 'MelvorBase:Quests': { Quests: [{ Id: M('Done') }, { Id: M('Open') }] } },
+  EntityConfig: {
+    'MelvorBase:Quests': { Quests: [{ Id: M('Done') }, { Id: M('Open') }] },
+    'MelvorBase:Bank': { BankTags: ['Woodcutting', 'Firemaking', 'Combat'].map((skill) => ({ Priority: 0, Id: M(skill) })) },
+  },
   Objects: {
     Item: [
       { Id: 'Log', DisplayName: 'Log', SellsFor: sells(5), Capabilities: {}, BankTags: [
@@ -144,6 +151,141 @@ describe('bank report', () => {
   });
 });
 
+const inflate = (text: string) => JSON.parse(zlib.inflateSync(Buffer.from(text, 'base64')).toString('utf8'));
+const deflate = (value: unknown) => zlib.deflateSync(Buffer.from(JSON.stringify(value))).toString('base64');
+
+describe('bank layout string', () => {
+  const config: BankConfig = {
+    version: 1, name: 'Mine', autoSort: true, automaticPlaceholders: true, sorting: 0,
+    tabs: [
+      { label: 'Wood', icon: 'Log', affinities: [{ tag: 'Woodcutting', products: true, ingredients: false }] },
+      { label: 'Rest', icon: null, affinities: [] },
+    ],
+    items: [{ item: 'Log', tab: 0, placeholder: true, locked: false }, { item: 'Sword', tab: 1, placeholder: false, locked: true }],
+  };
+
+  it('writes what the game reads: zlib JSON with full ids, in its property order', async () => {
+    const text = await writeBankString(config);
+    const json = inflate(text);
+    expect(Object.keys(json)).toEqual(['Version', 'DisplayName', 'AutoSort', 'AutomaticItemPlaceholder', 'ItemSortingType', 'BankTabsInOrder', 'ItemsInOrder']);
+    expect(json.BankTabsInOrder[0]).toEqual({ Label: 'Wood', Affinities: [{ TagId: M('Woodcutting'), Products: true, Ingredients: false }], IconItemId: M('Log') });
+    expect(json.BankTabsInOrder[1].IconItemId).toBeNull();
+    expect(json.ItemsInOrder[1]).toEqual({ Id: M('Sword'), BankTabIndex: 1, IsPlaceholder: false, IsLocked: true });
+    expect(await readBankString(text)).toEqual(config);
+  });
+
+  it('reads a string the way the game does, with defaults for what is missing', async () => {
+    const text = deflate({ DisplayName: 'Old', BankTabsInOrder: [{ Label: 'A', Affinities: null, IconItemId: null }], ItemsInOrder: [{ Id: M('Ash') }], Extra: 1 });
+    expect(await readBankString(`  ${text.slice(0, 10)}\n${text.slice(10)} `)).toEqual({
+      version: 1, name: 'Old', autoSort: false, automaticPlaceholders: false, sorting: 0,
+      tabs: [{ label: 'A', icon: null, affinities: [] }],
+      items: [{ item: 'Ash', tab: 0, placeholder: false, locked: false }],
+    });
+  });
+
+  it('says why a paste is not a layout', async () => {
+    const reason = (text: string) => readBankString(text).then(() => 'read', (error: Error) => (error instanceof BankStringError ? error.message : `other: ${error.message}`));
+    expect(await reason('')).toMatch(/Paste/);
+    expect(await reason('AbC123')).toMatch(/cloud share code/);
+    expect(await reason('not base64!')).toMatch(/characters/);
+    expect(await reason(Buffer.from('hello there').toString('base64'))).toMatch(/did not unpack/);
+    expect(await reason(zlib.deflateSync(Buffer.from('not json')).toString('base64'))).toMatch(/not a bank layout/);
+    expect(await reason(deflate([1, 2]))).toMatch(/shape/);
+    expect(await reason(deflate({ ItemsInOrder: 'x' }))).toMatch(/shape/);
+  });
+});
+
+describe('bank layouts', () => {
+  const context = new ProgressContext(save, data);
+  const classifier = bankClassifier(data, context);
+  const current = configFromSave(save, 'Now')!;
+  const sameItems = (config: BankConfig) => config.items.map((entry) => entry.item).sort();
+
+  it('copies the bank as the game would export it', () => {
+    expect(current.tabs.map((tab) => tab.label)).toEqual(['Wood', 'Other']);
+    expect(current.items).toHaveLength(16);
+    expect(current.items[0]).toEqual({ item: 'Log', tab: 0, placeholder: true, locked: false });
+    expect(current.items.find((entry) => entry.item === 'BankBox')).toMatchObject({ tab: 1, placeholder: false });
+    const effect = configEffect(current, data, save);
+    expect(effect).toMatchObject({ sameAsBank: true, freed: [], notListed: [], usedAfter: 16, badTabs: 0, duplicates: 0, notHeld: 0 });
+    expect(effect.unknownItems).toEqual(['Junk2']);
+  });
+
+  it('says what a pasted layout would do to this bank', () => {
+    const pasted: BankConfig = {
+      ...current,
+      tabs: [{ label: 'Only', icon: null, affinities: [{ tag: 'Woodcutting', products: true, ingredients: false }, { tag: 'Quests', products: true, ingredients: false }] }],
+      items: [
+        { item: 'Log', tab: 0, placeholder: false, locked: false },
+        { item: 'Log', tab: 0, placeholder: true, locked: false },
+        { item: 'Axe', tab: 3, placeholder: false, locked: false },
+        { item: 'Seed', tab: 0, placeholder: true, locked: false },
+        { item: 'Pickaxe', tab: 0, placeholder: true, locked: false },
+        { item: 'Gone', tab: 0, placeholder: true, locked: false },
+      ],
+    };
+    const effect = configEffect(pasted, data, save);
+    expect(effect.unknownSkills).toEqual(['Quests']);
+    expect(effect.unknownItems).toEqual(['Pickaxe', 'Gone']);
+    expect(effect).toMatchObject({ duplicates: 1, badTabs: 1, freed: ['Axe'], placeholdersOff: 1, sameAsBank: false, usedAfter: 15 });
+    expect(effect.notListed).toHaveLength(12);
+    expect(effect.tabs[0]).toMatchObject({ label: 'Only', items: ['Log', 'Axe', 'Seed'], collects: [{ tag: 'Woodcutting' }] });
+  });
+
+  it('routes a returning item to the first tab collecting one of its skills', () => {
+    const tabs = [
+      { label: 'A', icon: null, affinities: [{ tag: 'Firemaking', products: false, ingredients: true }] },
+      { label: 'B', icon: null, affinities: [{ tag: 'Woodcutting', products: true, ingredients: false }] },
+    ];
+    expect(routeItem(tabs, [{ skill: 'Woodcutting', product: true, ingredient: false }])).toBe(1);
+    expect(routeItem(tabs, [{ skill: 'Woodcutting', product: true, ingredient: false }, { skill: 'Firemaking', product: false, ingredient: true }])).toBe(0);
+    expect(routeItem(tabs, [{ skill: 'Firemaking', product: true, ingredient: false }])).toBeNull();
+  });
+
+  it('turns off placeholders that hold a slot for nothing, keeping worn and locked ones', () => {
+    const tidy = tidyPlaceholders(current, save, classifier, { noUse: true, spare: false, worn: false });
+    const off = tidy.items.filter((entry, i) => entry.placeholder !== current.items[i].placeholder).map((entry) => entry.item);
+    expect(off).toEqual(['Ash', 'Junk', 'Junk2', 'Hook', 'WandCollectable', 'Map']);
+    expect(tidy.tabs).toEqual(current.tabs);
+    const effect = configEffect({ ...tidy, items: tidy.items.filter((entry) => entry.item !== 'Junk2') }, data, save);
+    expect(effect).toMatchObject({ freed: [], placeholdersOff: 5 });
+    const locked = { ...current, items: current.items.map((entry) => (entry.item === 'Ash' ? { ...entry, locked: true } : entry)) };
+    expect(tidyPlaceholders(locked, save, classifier, { noUse: true, spare: true, worn: false }).items.find((entry) => entry.item === 'Ash')?.placeholder).toBe(true);
+    // Worn items' empty placeholders can go too; they come back to the tab the layout gives them.
+    const worn = tidyPlaceholders(current, save, classifier, { noUse: false, spare: false, worn: true });
+    expect(worn.items.filter((entry) => !entry.placeholder).map((entry) => entry.item)).toEqual(['Axe', 'BankBox']);
+  });
+
+  it('rebuilds tabs by skill, with gear, tools and the rest apart', () => {
+    const rebuilt = rebuildTabs(current, data, save, classifier, { maxTabs: 10, gearApart: true, sellApart: false, orderByUse: true });
+    expect(rebuilt.tabs.map((tab) => [tab.label, tab.affinities.map((affinity) => affinity.tag)])).toEqual([
+      ['Woodcutting', ['Woodcutting']], ['Firemaking', ['Firemaking']], ['Gear', []], ['Tools', []], ['Other', []],
+    ]);
+    const tabOf = (item: string) => rebuilt.items.find((entry) => entry.item === item)?.tab;
+    expect([tabOf('Log'), tabOf('Ash'), tabOf('Sword'), tabOf('Axe'), tabOf('Chest')]).toEqual([0, 1, 2, 3, 4]);
+    expect(rebuilt.tabs[0].icon).toBe('Log');
+    expect(rebuilt.sorting).toBe(CUSTOM_SORT);
+    // Every known stack once, flags kept, and nothing that the game would send elsewhere.
+    expect(sameItems(rebuilt)).toEqual(sameItems(current).filter((item) => item !== 'Junk2'));
+    expect(rebuilt.items.find((entry) => entry.item === 'BankBox')?.placeholder).toBe(false);
+    const effect = configEffect(rebuilt, data, save);
+    expect(effect).toMatchObject({ rerouted: [], notListed: [], badTabs: 0, duplicates: 0, freed: [] });
+    // Within a tab, what you use now comes before what you'd sell.
+    const other = rebuilt.items.filter((entry) => entry.tab === 4).map((entry) => entry.item);
+    expect(other.indexOf('BankBox')).toBeLessThan(other.indexOf('Junk'));
+  });
+
+  it('fits a tab limit by sharing tabs, and can put items to sell last', () => {
+    const rebuilt = rebuildTabs(current, data, save, classifier, { maxTabs: 2, gearApart: false, sellApart: true, orderByUse: false });
+    expect(rebuilt.tabs.map((tab) => tab.label)).toEqual(['Woodcutting', 'Other', 'No use left']);
+    expect(rebuilt.sorting).toBe(current.sorting);
+    expect(rebuilt.items.filter((entry) => entry.tab === 2).map((entry) => entry.item)).toEqual(['Ash', 'Junk', 'Hook', 'WandCollectable', 'Map'].filter((item) => classifier.classify(item).role === 'sell'));
+    const merged = rebuildTabs(current, data, save, classifier, { maxTabs: 1, gearApart: false, sellApart: false, orderByUse: false });
+    expect(merged.tabs.map((tab) => tab.label)).toEqual(['Woodcutting & Firemaking', 'Other']);
+    expect(merged.tabs[0].affinities.map((affinity) => affinity.tag)).toEqual(['Woodcutting', 'Firemaking']);
+  });
+});
+
 const savePaths = (process.env.MELVOR_PLANNER_TEST_SAVES ?? '').split(':').filter((path) => path && existsSync(path));
 const dataPath = process.env.MELVOR_PLANNER_TEST_GAME_DATA;
 describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('bank report on real saves', () => {
@@ -168,5 +310,24 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('bank r
     const roles: Record<string, number> = {};
     for (const entry of report.entries) roles[entry.role] = (roles[entry.role] ?? 0) + 1;
     console.info(JSON.stringify({ version: real.version, space: { ...space, upgrades: space.upgrades.length }, roles, tabs: report.tabs.length }));
+
+    // The layout string: the bank as it stands reads back unchanged and would change nothing.
+    const current = configFromSave(real, 'Test');
+    if (!current) return;
+    expect(await readBankString(await writeBankString(current))).toEqual(current);
+    expect(configEffect(current, gameData!, real)).toMatchObject({ sameAsBank: true, notListed: [], freed: [], usedAfter: space.used });
+    const context = new ProgressContext(real, gameData!);
+    const classifier = bankClassifier(gameData!, context);
+    const tidy = configEffect(tidyPlaceholders(current, real, classifier, { noUse: true, spare: true, worn: true }), gameData!, real);
+    expect(tidy.freed.length).toBeLessThanOrEqual(space.emptyPlaceholders);
+    expect(tidy.usedAfter).toBe(space.used - tidy.freed.length);
+    for (const maxTabs of [6, 12, 50]) {
+      const rebuilt = rebuildTabs(current, gameData!, real, classifier, { maxTabs, gearApart: maxTabs > 6, sellApart: true, orderByUse: true });
+      expect(rebuilt.tabs.length).toBeLessThanOrEqual(maxTabs);
+      expect(rebuilt.items.map((entry) => entry.item).sort()).toEqual([...new Set(current.items.map((entry) => entry.item))].sort());
+      const effect = configEffect(rebuilt, gameData!, real);
+      expect(effect).toMatchObject({ notListed: [], badTabs: 0, duplicates: 0, freed: [], unknownSkills: [] });
+      expect(effect.tabs.every((tab) => tab.items.length > 0)).toBe(true);
+    }
   });
 });

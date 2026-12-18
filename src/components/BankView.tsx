@@ -1,10 +1,11 @@
 import { Search, Vault } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { BANK_ROLES, bankReport, SORT_ORDERS, type BankEntry, type BankRole, type BankUpgrade, type EmptyPlaceholder } from '../gamedata/bank';
+import { BANK_ROLES, bankClassifier, bankReport, SORT_ORDERS, type BankEntry, type BankRole, type BankUpgrade, type EmptyPlaceholder } from '../gamedata/bank';
 import { ProgressContext } from '../gamedata/requirements';
 import type { StoredGameData } from '../gamedata/store';
 import type { DecodedSave } from '../schemas/save';
 import { formatGp } from './combat-ui';
+import { BankLayouts } from './BankLayouts';
 import { IconLabel } from './GameIcon';
 import { RequirementList, SetupPanel } from './progress-ui';
 
@@ -68,6 +69,7 @@ function EntryRow({ entry, tabLabel, onOpenItem }: { entry: BankEntry; tabLabel:
 function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: BankViewProps) {
   const context = useMemo(() => (save && gameData ? new ProgressContext(save, gameData.data) : null), [save, gameData]);
   const report = useMemo(() => (context && gameData ? bankReport(gameData.data, context) : null), [context, gameData]);
+  const classifier = useMemo(() => (context && gameData ? bankClassifier(gameData.data, context) : null), [context, gameData]);
   const [role, setRole] = useState<BankRole | 'all'>('all');
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(PAGE);
@@ -110,7 +112,7 @@ function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: 
       <div>
         <p className="eyebrow">FROM YOUR SAVE’S BANK LAYOUT</p>
         <h1>Bank</h1>
-        <p className="heading-subtitle">How full your bank is, the cheapest ways to make room, and what each item is still for.</p>
+        <p className="heading-subtitle">How full your bank is, the cheapest ways to make room, what each item is still for, and a layout string to tidy it in the game.</p>
       </div>
     </section>
     <SetupPanel needsGameData={!gameData} needsSave={!save} onOpenSettings={onOpenSettings} onImportSave={onImportSave}>
@@ -184,6 +186,8 @@ function BankView({ save, gameData, onImportSave, onOpenSettings, onOpenItem }: 
             </details>)}
           </>}
         </section>
+
+        {save && gameData && context && classifier && <BankLayouts save={save} data={gameData.data} context={context} classifier={classifier} />}
 
         <section className="settings-section adv-wide bank-items" aria-labelledby="bank-items">
           <div className="settings-section-heading"><h2 id="bank-items">What your items are for</h2></div>
