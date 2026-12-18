@@ -171,6 +171,12 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
         const darkEnemies = new Set([...session.data.areas.values()].filter((entry) => entry.darkness > 0)
           .flatMap((entry) => [...entry.enemies, ...entry.waves.flatMap((wave) => wave.enemies.map((member) => member.enemy))]));
         for (const entry of rates.fights.filter((fight) => fight.loadout === change.loadout)) expect(darkEnemies.has(rates.enemies[entry.enemy].id)).toBe(true);
+      } else if (change.kind === 'hit') {
+        // A weapon you own, for single hits in a stance, that lands them more often than your loadouts do.
+        expect(change.owned).toBe(true);
+        expect(session.profile.owned[change.item!] ?? 0).toBeGreaterThan(0);
+        expect(change.perHour).toBeGreaterThan((change.basePerHour ?? 0) * 1.1);
+        expect(rates.fights.some((entry) => entry.loadout === change.loadout && entry.stance === change.stance)).toBe(true);
       } else if (change.kind === 'lifesteal') {
         expect(rates.fights.some((entry) => !entry.suggested && entry.stealPerHour > 0)).toBe(false);
         expect(Number(change.need)).toBeGreaterThan(0);

@@ -5,16 +5,19 @@
 // lifesteal or puts an effect on enemies. Effects are counted by simulating the fights likeliest to be quickest.
 // Runs in the combat worker; gamedata/combat-tasks.ts turns the rates into times.
 
-import type { CombatRates, EnemyFacts, FightRate, LoadoutSuggestion, PrayerCostTarget } from '../gamedata/combat-tasks.ts';
+import {
+  chanceAtLeast, hardestHit, MAX_COMBAT_LEVEL, singleHitTarget, withHpLeft,
+  type CombatRates, type EnemyFacts, type FightRate, type HitReach, type HitSpread, type LoadoutSuggestion, type PrayerCostTarget,
+} from '../gamedata/combat-tasks.ts';
 import type { GameDataPackage } from '../gamedata/game-data.ts';
-import type { AreaDef, CombatData, EffectApplication, EnemyDef, EquipItem, PrayerDef } from './data.ts';
+import type { AreaDef, AttackDef, CombatData, EffectApplication, EnemyDef, EquipItem, PrayerDef } from './data.ts';
 import type { CombatSession } from './engine.ts';
 import { estimate, estimateKill, throughWard } from './estimate.ts';
 import {
   buildFight, damageTakenFromAttacks, derive, hitChance, isImmune, resistance, resolveStance,
   type BuiltFight, type Derived, type FightContext, type FighterBase, type Setup,
 } from './fighter.ts';
-import { ammoNeeded, cloneSetup, levelsMet, setupKey, totalStats } from './search.ts';
+import { ammoNeeded, cloneSetup, levelsMet, setupKey, styleOf, totalStats, weaponStyle } from './search.ts';
 import { simulate } from './simulate.ts';
 
 /** A weapon you would have to get counts as quick to get within this many hours. */
@@ -42,10 +45,52 @@ function dodgeable(attacker: FighterBase, a: Derived, defender: Derived): { atte
   return { attempts, landed: attempts * chance };
 }
 
-/** The spread of one landed normal hit, with crits, resistance and damage taken (armour left out). */
-function hitSpread(built: BuiltFight, p: Derived, e: Derived): FightRate['hit'] {
+/** The damage range of one hit of these attack parts, as the game rolls it (hitpoint-based parts left out). */
+function partsRange(parts: AttackDef['hits'][number]['damage'], p: Derived): { low: number; high: number } {
+  let low = 0;
+  let high = 0;
+  for (const part of parts) {
+    if (part.character === 'Target') continue;
+    if (part.formula === 'NormalDamage') {
+      const from = Math.trunc(p.minHit * part.percent);
+      low += from;
+      high += Math.max(from, Math.trunc(p.maxHit * part.percent));
+    } else if (part.formula === 'MaxHit') {
+      low += Math.trunc(p.maxHit * part.percent);
+      high += Math.trunc(p.maxHit * part.percent);
+    } else if (part.formula === 'Fixed') {
+      low += part.fixed;
+      high += part.fixed;
+    }
+  }
+  return { low, high };
+}
+
+/**
+ * The spread of one landed hit, with crits, resistance and damage taken (armour left out). Special attacks take
+ * their share of landed hits, each hit of a special with its own range: a special that hits for twice your max
+ * hit is often the only way to the biggest single-hit tasks.
+ */
+function hitSpread(built: BuiltFight, p: Derived, e: Derived): HitSpread {
   const multiplier = (1 + e.damageTaken + damageTakenFromAttacks(built.player, e)) * (1 - resistance(p, e)) * (1 - e.negation);
-  return { low: p.minHit, high: p.maxHit, multiplier, crit: p.crit, critMultiplier: p.critMultiplier };
+  const spread: HitSpread = { low: p.minHit, high: p.maxHit, multiplier, crit: p.crit, critMultiplier: p.critMultiplier };
+  if (built.player.specials.length === 0) return spread;
+  const specialShare = Math.min(1, built.player.specials.reduce((sum, special) => sum + special.chance, 0));
+  const options = [...built.player.specials.map((special) => ({ attack: special.attack, weight: special.chance, name: special.attack.name as string | null })),
+    { attack: built.player.normal, weight: 1 - specialShare, name: null }];
+  const attacks: NonNullable<HitSpread['attacks']> = [];
+  let total = 0;
+  for (const { attack, weight, name } of options) {
+    if (weight <= 0) continue;
+    for (const group of attack.hits) {
+      const share = weight * group.count;
+      total += share;
+      attacks.push({ name, share, ...partsRange(group.damage, p) });
+    }
+  }
+  if (total <= 0) return spread;
+  for (const attack of attacks) attack.share /= total;
+  return { ...spread, attacks };
 }
 
 function dungeonFor(data: CombatData, enemy: string): AreaDef | null {
@@ -514,7 +559,211 @@ export function guildRates(session: CombatSession): CombatRates {
     }
     if (change && reference) change.perHour = reference.stealPerHour;
   }
-  return { enemies, fights, loadouts, stanceWeapons, suggestions, prayerReach, prayerTargets };
+  // Single-hit tasks: a weapon you own that lands the hits they ask for more often than your loadouts do, often
+  // through a special attack that hits far harder than its normal hits, goes into the loadout of its style. It is
+  // picked for the most hours saved over those tasks, a task none of your fights can do counting as many hours.
+  const stancesOf = (weapon: EquipItem) => data.weaponTypes.get(weapon.weapon?.type ?? '') ?? [];
+  const singleHits = new Map<string, { stance: string; minLevel: number | null; maxLevel: number | null; damage: number; amount: number }>();
+  for (const task of session.gameData.Objects.MasteryGuildTask ?? []) {
+    const goal = task.Goal as { Type?: unknown; Data?: Record<string, unknown> } | undefined;
+    if (!String(goal?.Type ?? '').endsWith(':CombatSingleHitDamage') || !goal?.Data) continue;
+    const target = singleHitTarget(goal.Data);
+    if (!target) continue;
+    const key = `${target.stance}|${target.minLevel}|${target.maxLevel}|${target.damage}`;
+    const entry = singleHits.get(key) ?? { ...target, amount: 0 };
+    entry.amount += typeof goal.Data.MaxProgress === 'number' ? goal.Data.MaxProgress : 0;
+    singleHits.set(key, entry);
+  }
+  const fitsHit = (target: { minLevel: number | null; maxLevel: number | null; damage: number }) => (index: number) =>
+    targets[index].inArea && enemies[index].hp >= target.damage
+    && (target.minLevel === null || enemies[index].level >= target.minLevel) && (target.maxLevel === null || enemies[index].level <= target.maxLevel);
+  const bigHitsPerHour = (entry: FightRate, damage: number) =>
+    entry.landedPerHour * chanceAtLeast(entry.hit, damage) * withHpLeft(entry, enemies[entry.enemy], damage);
+  const UNREACHED_HOURS = 1e5;
+  for (const stance of new Set([...singleHits.values()].map((target) => target.stance))) {
+    const combos = [...singleHits.values()].filter((target) => target.stance === stance);
+    const inUse = new Set(own.map(({ setup }) => setup.equipment.Weapon));
+    const weapons = [...data.equipment.values()].filter((weapon) => weapon.slot === 'Weapon' && !inUse.has(weapon.id) && stancesOf(weapon).includes(stance)
+      && (session.profile.owned[weapon.id] ?? 0) > 0 && levelsMet(weapon.requirements, levels));
+    if (weapons.length === 0) continue;
+    const baseline = combos.map((target) => {
+      const fits = fitsHit(target);
+      return fights.filter((entry) => entry.stance === stance && fits(entry.enemy)).reduce((top, entry) => Math.max(top, bigHitsPerHour(entry, target.damage)), 0);
+    });
+    let pick: { weapon: EquipItem; setup: Setup; title: string; saved: number; reference: FightRate; perHour: number; basePerHour: number; damage: number } | null = null;
+    for (const weapon of weapons) {
+      const base = own.find((entry) => styleOf(data, entry.setup) === weaponStyle(data, weapon));
+      const setup = base && withWeapon(session, base.setup, weapon, stance);
+      if (!setup) continue;
+      const hardest = new Map<number, number>();
+      const hardestOn = (index: number) => {
+        let found = hardest.get(index);
+        if (found === undefined) {
+          const built = buildFight(targets[index].context, setup, targets[index].enemy);
+          found = hardestHit(hitSpread(built, derive(built.player, data), derive(built.enemy, data))).damage;
+          hardest.set(index, found);
+        }
+        return found;
+      };
+      const fought = new Map<number, FightRate | null>();
+      const fightOn = (index: number) => {
+        if (!fought.has(index)) {
+          const result = fight(index, base.title, setup);
+          fought.set(index, typeof result === 'string' ? null : result);
+        }
+        return fought.get(index) ?? null;
+      };
+      let saved = 0;
+      let top: { reference: FightRate; perHour: number; basePerHour: number; damage: number; saved: number } | null = null;
+      for (const [index, target] of combos.entries()) {
+        const fits = fitsHit(target);
+        const allowed = [...targets.keys()].filter(fits);
+        const open = allowed.some((entry) => enemies[entry].unlocked) ? allowed.filter((entry) => enemies[entry].unlocked) : allowed;
+        // The few enemies it hits hardest, fought in full.
+        const softest = open.filter((entry) => hardestOn(entry) >= target.damage).sort((a, b) => hardestOn(b) - hardestOn(a)).slice(0, 3);
+        let rate = 0;
+        let reference: FightRate | null = null;
+        for (const entry of softest) {
+          const result = fightOn(entry);
+          const perHour = result ? bigHitsPerHour(result, target.damage) : 0;
+          if (perHour > rate) { rate = perHour; reference = result; }
+        }
+        if (!reference || rate <= baseline[index] * 1.1) continue;
+        const gain = (baseline[index] > 0 ? Math.min(UNREACHED_HOURS, target.amount / baseline[index]) : UNREACHED_HOURS) - target.amount / rate;
+        saved += gain;
+        if (!top || gain > top.saved) top = { reference, perHour: rate, basePerHour: baseline[index], damage: target.damage, saved: gain };
+      }
+      if (top && saved > 0 && (!pick || saved > pick.saved)) pick = { ...top, weapon, setup, title: base.title, saved };
+    }
+    if (!pick) continue;
+    const attack = hardestHit(pick.reference.hit).attack;
+    suggest({
+      kind: 'hit', need: String(pick.damage), style: resolveStance(data, pick.setup).stance.style, item: pick.weapon.id, name: pick.weapon.name,
+      owned: true, how: 'In your bank', hours: 0, base: pick.title, loadout: `${pick.title} with ${pick.weapon.name}`,
+      reference: enemies[pick.reference.enemy].name, killsPerHour: pick.reference.killsPerHour, baseKillsPerHour: 0,
+      perHour: pick.perHour, basePerHour: pick.basePerHour, stance, attack,
+    }, pick.setup);
+  }
+
+  // Single-hit tasks no fight reaches: the level of the skill that raises your max hit at which a weapon you own
+  // would get there, against the enemy the task allows that takes the most damage. Only that level changes; gear,
+  // prayers and potions stay as they are in your loadouts. A weapon's special attack counts if it hits harder.
+  const hitReach: HitReach[] = [];
+  const reachDone = new Set<string>();
+  for (const task of session.gameData.Objects.MasteryGuildTask ?? []) {
+    const goal = task.Goal as { Type?: unknown; Data?: Record<string, unknown> } | undefined;
+    if (!String(goal?.Type ?? '').endsWith(':CombatSingleHitDamage') || !goal?.Data) continue;
+    const target = singleHitTarget(goal.Data);
+    const key = target && `${target.stance}|${target.minLevel}|${target.maxLevel}|${target.damage}`;
+    if (!target || !key || reachDone.has(key)) continue;
+    reachDone.add(key);
+    const fits = (index: number) => targets[index].inArea && enemies[index].hp >= target.damage
+      && (target.minLevel === null || enemies[index].level >= target.minLevel) && (target.maxLevel === null || enemies[index].level <= target.maxLevel);
+    if (fights.some((entry) => entry.stance === target.stance && fits(entry.enemy) && hardestHit(entry.hit).damage >= target.damage)) continue;
+    const allowed = [...targets.keys()].filter(fits);
+    const where = allowed.some((index) => enemies[index].unlocked) ? allowed.filter((index) => enemies[index].unlocked) : allowed;
+    // Each loadout that fights in the stance, and each weapon you own and can use that does, in a loadout of its style.
+    const candidates: { setup: Setup; weapon: EquipItem }[] = [];
+    const tried = new Set<string>();
+    for (const { setup } of own) {
+      const weapon = data.equipment.get(setup.equipment.Weapon ?? '');
+      if (!weapon || tried.has(weapon.id) || !stancesOf(weapon).includes(target.stance)) continue;
+      tried.add(weapon.id);
+      candidates.push({ setup: { ...cloneSetup(setup), stance: target.stance }, weapon });
+    }
+    for (const weapon of data.equipment.values()) {
+      if (weapon.slot !== 'Weapon' || tried.has(weapon.id) || !stancesOf(weapon).includes(target.stance)) continue;
+      if ((session.profile.owned[weapon.id] ?? 0) <= 0 || !levelsMet(weapon.requirements, levels)) continue;
+      const base = own.find((entry) => styleOf(data, entry.setup) === weaponStyle(data, weapon));
+      const setup = base && withWeapon(session, base.setup, weapon, target.stance);
+      if (!setup) continue;
+      tried.add(weapon.id);
+      candidates.push({ setup, weapon });
+    }
+    if (candidates.length === 0 || where.length === 0) continue;
+    const ratios = data.styles.get(resolveStance(data, candidates[0].setup).stance.style)?.maxHit.levels ?? [];
+    const skill = [...ratios].sort((a, b) => b.ratio - a.ratio)[0]?.level;
+    if (!skill) continue;
+    const current = levels[skill] ?? 1;
+    const hardestAt = (setup: Setup, index: number, level = current) => {
+      const { context, enemy } = targets[index];
+      const built = buildFight({ ...context, levels: { ...context.levels, [skill]: level } }, setup, enemy);
+      return hardestHit(hitSpread(built, derive(built.player, data), derive(built.enemy, data)));
+    };
+    // The enemies that take the most damage, ranked with the first candidate; the same few suit the others.
+    const softest = where.map((index) => ({ index, damage: hardestAt(candidates[0].setup, index).damage }))
+      .sort((a, b) => b.damage - a.damage).slice(0, 3).map((entry) => entry.index);
+    const best = (setup: Setup, level?: number) => softest.map((index) => hardestAt(setup, index, level))
+      .reduce((top, hit) => (hit.damage > top.damage ? hit : top), { damage: 0, attack: null as string | null });
+    const ranked = candidates.map((candidate) => ({ ...candidate, now: best(candidate.setup) })).sort((a, b) => b.now.damage - a.now.damage);
+    let found: HitReach | null = null;
+    for (const candidate of ranked.slice(0, 3)) {
+      const entry = { ...target, skill, current, weapon: candidate.weapon.name };
+      if (candidate.now.damage >= target.damage) {
+        found = { ...entry, level: current, hardest: candidate.now.damage, attack: candidate.now.attack };
+        break;
+      }
+      const top = best(candidate.setup, MAX_COMBAT_LEVEL);
+      if (top.damage < target.damage) {
+        if (!found || (found.level === null && top.damage > found.hardest)) found = { ...entry, level: null, hardest: top.damage, attack: top.attack };
+        continue;
+      }
+      // Max hit only grows with the level, so the lowest level that reaches it is found by halving.
+      let low = current;
+      let high = MAX_COMBAT_LEVEL;
+      while (high - low > 1) {
+        const middle = Math.floor((low + high) / 2);
+        if (best(candidate.setup, middle).damage >= target.damage) high = middle;
+        else low = middle;
+      }
+      const at = best(candidate.setup, high);
+      if (!found || found.level === null || high < found.level) found = { ...entry, level: high, hardest: at.damage, attack: at.attack };
+    }
+    // Nothing you own gets there: the weapon you could get that does at the lowest level.
+    if (found && found.level === null) {
+      const options: { setup: Setup; weapon: EquipItem; top: number }[] = [];
+      let strongest: { weapon: EquipItem; hit: { damage: number; attack: string | null } } | null = null;
+      for (const weapon of data.equipment.values()) {
+        if (weapon.slot !== 'Weapon' || tried.has(weapon.id) || !stancesOf(weapon).includes(target.stance)) continue;
+        if (session.acquirer.get(weapon.id).status === 'unknown') continue;
+        const base = own.find((entry) => styleOf(data, entry.setup) === weaponStyle(data, weapon));
+        const setup = base && withWeapon(session, base.setup, weapon, target.stance);
+        if (!setup) continue;
+        const hit = best(setup, MAX_COMBAT_LEVEL);
+        if (hit.damage >= target.damage) options.push({ setup, weapon, top: hit.damage });
+        else if (hit.damage > found.hardest && (!strongest || hit.damage > strongest.hit.damage)) strongest = { weapon, hit };
+      }
+      let pick: { weapon: EquipItem; level: number; attack: string | null; hours: number } | null = null;
+      for (const option of options.sort((a, b) => b.top - a.top).slice(0, 3)) {
+        let low = Math.max(current, (option.weapon.requirements.levels[skill] ?? 1) - 1);
+        let high = MAX_COMBAT_LEVEL;
+        while (high - low > 1) {
+          const middle = Math.floor((low + high) / 2);
+          if (best(option.setup, middle).damage >= target.damage) high = middle;
+          else low = middle;
+        }
+        const hours = session.acquirer.get(option.weapon.id).hours ?? Infinity;
+        if (!pick || high < pick.level || (high === pick.level && hours < pick.hours)) {
+          pick = { weapon: option.weapon, level: high, attack: best(option.setup, high).attack, hours };
+        }
+      }
+      const needs = (weapon: EquipItem) => Object.entries(weapon.requirements.levels).filter(([name, level]) => level > (levels[name] ?? 1))
+        .map(([name, level]) => `${name} ${level}`).join(', ') || null;
+      if (pick) {
+        found.stronger = {
+          weapon: pick.weapon.name, attack: pick.attack, level: pick.level, hardest: target.damage, needs: needs(pick.weapon), how: session.acquirer.get(pick.weapon.id).how,
+        };
+      } else if (strongest) {
+        found.stronger = {
+          weapon: strongest.weapon.name, attack: strongest.hit.attack, level: null, hardest: strongest.hit.damage, needs: needs(strongest.weapon),
+          how: session.acquirer.get(strongest.weapon.id).how,
+        };
+      }
+    }
+    if (found) hitReach.push(found);
+  }
+
+  return { enemies, fights, loadouts, stanceWeapons, suggestions, prayerReach, prayerTargets, hitReach };
 }
 
 /** A weapon, item or set of prayers tried in a loadout, and how good and how easy to get it is. */
