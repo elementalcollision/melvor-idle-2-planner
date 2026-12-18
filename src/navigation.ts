@@ -4,7 +4,7 @@
 
 import {
   Activity, Award, BookMarked, BookOpen, Boxes, ChartNoAxesCombined, Cog, Compass, Database, Feather, KeyRound,
-  ListChecks, PackageSearch, Swords, UserRound, Wrench,
+  ListChecks, PackageSearch, Swords, UserRound, Vault, Wrench,
 } from 'lucide-react';
 
 export const navigationGroups = [
@@ -24,6 +24,7 @@ export const navigationGroups = [
     { label: 'Skill calculator', icon: ChartNoAxesCombined, view: 'calculator' },
     { label: 'Action comparison', icon: ListChecks, view: 'comparison' },
     { label: 'Resource planner', icon: Boxes, view: 'resources' },
+    { label: 'Bank', icon: Vault, view: 'bank' },
     { label: 'Progression plans', icon: BookOpen, view: 'progression' },
   ] },
   { label: 'Look up', items: [
