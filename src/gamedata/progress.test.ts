@@ -29,7 +29,9 @@ const data: GameDataPackage = {
     Item: [
       { Id: 'Ore', DisplayName: 'Ore' }, { Id: 'Bar', DisplayName: 'Bar' }, { Id: 'Gem', DisplayName: 'Gem' },
       { Id: 'Feather', DisplayName: 'Feather' }, { Id: 'GoldenEgg', DisplayName: { Singular: 'Golden Egg', Plural: 'Golden Eggs' } },
+      { Id: 'GriffinBow', DisplayName: 'Griffin Bow' }, { Id: 'WindRipperBow', DisplayName: 'Wind Ripper Bow' },
     ],
+    ItemUpgrade: [{ Id: 'WindRipperBow', UpgradedItem: M('WindRipperBow'), RootItems: [M('GriffinBow')], QuantityPerUpgrade: 1, Requirements: [] }],
     Enemy: [{
       Id: 'Golbin', DisplayName: 'Golbin',
       Drops: { FixedItems: [{ Item: M('Ore'), MinQuantity: 1, MaxQuantity: 1 }], ItemTables: [{ Chance: 0.5, Table: [{ Item: M('Gem'), Weight: 1 }, { Item: M('Bar'), Weight: 3 }] }] },
@@ -192,6 +194,11 @@ describe('item sources and advice', () => {
     expect(drop.access.status).toBe('met'); // the open Field area, not the quest-only Cave
     expect(sources.find((source) => source.kind === 'make')!.access.status).toBe('unmet');
     expect(sources[0].kind).toBe('combat'); // open sources first
+  });
+
+  it('names an upgrade by the item it upgrades', () => {
+    const [upgrade] = rankedSources(itemIndex(data), 'WindRipperBow', context);
+    expect(upgrade).toMatchObject({ kind: 'upgrade', name: 'Griffin Bow' });
   });
 
   it('points the current quest at where to fight and what is still short', () => {

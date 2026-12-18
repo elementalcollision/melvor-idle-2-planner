@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { throughWard } from '../combat/estimate';
-import { chanceAtLeast, combatTaskTime, combatXpRate, withHpLeft, type CombatRates, type EnemyFacts, type FightRate, type LoadoutSuggestion } from './combat-tasks';
+import {
+  chanceAtLeast, combatTaskTime, combatXpRate, hardestHit, singleHitTarget, withHpLeft,
+  type CombatRates, type EnemyFacts, type FightRate, type HitReach, type LoadoutSuggestion,
+} from './combat-tasks';
 
 // Three enemies: a level 12 Ranged golbin in an open area, a level 25 Melee troll in a locked one, and a boss only
 // fought in a dungeon. Two loadouts: Melee (Stab or Slash) and Magic.
@@ -100,6 +103,64 @@ describe('combat task times', () => {
     expect(chanceAtLeast({ low: 0, high: 100, multiplier: 0.5, crit: 0, critMultiplier: 1.5 }, 60)).toBe(0);
     const big = combatTaskTime(rates, 'CombatSingleHitDamage', { MinDamage: 50, Conditions: [stance('Slash')] }, 300)!;
     expect(big.seconds).toBeCloseTo(300 / (600 * 0.5) * 3600, 6);
+  });
+
+  it('counts special attacks in big hits, with their share of landed hits', () => {
+    // 80% of landed hits are normal (up to 100), 20% are a special that hits 100 to 200.
+    const hit = { low: 0, high: 100, multiplier: 1, crit: 0, critMultiplier: 1.5, attacks: [
+      { name: null, share: 0.8, low: 0, high: 100 }, { name: 'Smash', share: 0.2, low: 100, high: 200 },
+    ] };
+    expect(chanceAtLeast(hit, 150)).toBeCloseTo(0.1);
+    expect(chanceAtLeast(hit, 50)).toBeCloseTo(0.8 * 0.5 + 0.2);
+    expect(hardestHit(hit)).toEqual({ damage: 200, attack: 'Smash' });
+    expect(hardestHit({ ...hit, attacks: undefined, crit: 0.1 })).toEqual({ damage: 150, attack: null });
+  });
+
+  it('reads what a single-hit task asks for, when it is only a stance and enemy levels', () => {
+    expect(singleHitTarget({ MinDamage: 350, Conditions: [level(50, null), stance('Crush')] }))
+      .toEqual({ stance: 'Crush', minLevel: 50, maxLevel: null, damage: 350 });
+    expect(singleHitTarget({ MinDamage: 350, Conditions: [level(50, null), stance('Crush'), style('Enemy', 'Melee')] })).toBeNull();
+    expect(singleHitTarget({ MinDamage: 350, Conditions: [level(50, null)] })).toBeNull();
+  });
+
+  it('says what level and weapon would reach a single hit none of your fights does', () => {
+    const reach = (entry: Partial<HitReach>): CombatRates => ({
+      ...rates,
+      hitReach: [{ stance: 'Slash', minLevel: 1, maxLevel: 19, damage: 350, skill: 'Strength', current: 70, level: 87, hardest: 352, weapon: 'Big Sword', attack: 'Lash', ...entry }],
+    });
+    const task = { MinDamage: 350, Conditions: [level(1, 19), stance('Slash')] };
+    const blocked = (value: CombatRates) => combatTaskTime(value, 'CombatSingleHitDamage', task, 1)!.blocked;
+    expect(blocked(reach({}))).toBe('your hardest hits reach about 100; it needs 350: Strength 87 gets there with the Big Sword\'s Lash');
+    expect(blocked(reach({ level: 70, attack: null }))).toBe('your hardest hits reach about 100; it needs 350: the Big Sword in your bank already gets there, in a loadout that uses Slash');
+    expect(blocked(reach({ level: null, hardest: 300, attack: null })))
+      .toBe('your hardest hits reach about 100; it needs 350. Even at Strength 120, the Big Sword reaches only about 300: it needs stronger gear');
+    expect(blocked(reach({ level: null, hardest: 300, attack: null, stronger: { weapon: 'Dragon Sword', attack: null, level: 95, hardest: 350, needs: 'Attack 80', how: 'Drops from Dragons' } })))
+      .toBe('your hardest hits reach about 100; it needs 350. Even at Strength 120, the Big Sword reaches only about 300. A Dragon Sword (needs Attack 80) gets there at Strength 95: drops from Dragons');
+    expect(blocked(reach({ level: null, hardest: 300, attack: null, stronger: { weapon: 'Dragon Sword', attack: null, level: null, hardest: 330, needs: null, how: 'Drops from Dragons' } })))
+      .toBe('your hardest hits reach about 100; it needs 350. Even at Strength 120, the Big Sword reaches only about 300, and the strongest weapon you could get, a Dragon Sword, about 330: it needs stronger armour and bonuses as well');
+    // A task of another stance or damage keeps the plain message.
+    expect(combatTaskTime(reach({}), 'CombatSingleHitDamage', { ...task, MinDamage: 400 }, 1)!.blocked).toBe('your hardest hits reach about 100; it needs 400');
+  });
+
+  it('times single hits with a weapon you own that lands them more often, for those tasks only', () => {
+    const sword: LoadoutSuggestion = {
+      kind: 'hit', need: '150', style: 'Melee', item: 'MelvorBase:BigSword', name: 'Big Sword', owned: true, how: 'In your bank', hours: 0,
+      base: 'Live: Melee', loadout: 'Live: Melee with Big Sword', reference: 'Golbin', killsPerHour: 80, baseKillsPerHour: 0, perHour: 60, basePerHour: 0, stance: 'Slash', attack: 'Lash',
+    };
+    const withSword: CombatRates = {
+      ...rates,
+      fights: [...rates.fights, fight(0, 'Live: Melee with Big Sword', 'Melee', 'Slash', {
+        killsPerHour: 80, suggested: true, hit: { low: 0, high: 100, multiplier: 1, crit: 0, critMultiplier: 1.5, attacks: [{ name: null, share: 0.8, low: 0, high: 100 }, { name: 'Lash', share: 0.2, low: 100, high: 200 }] },
+      })],
+      suggestions: [sword],
+    };
+    // The own Slash fight lands 90+ on 10% of 600 hits an hour; the sword on 0.8 × 10% + 20% of them, less those
+    // that land when the enemy has under 90 hitpoints left.
+    const time = combatTaskTime(withSword, 'CombatSingleHitDamage', { MinDamage: 90, Conditions: [stance('Slash')] }, 168)!;
+    expect(time.note).toBe('Golbin, Live: Melee with Big Sword, Slash');
+    expect(time.seconds).toBeCloseTo(3600 / withHpLeft(withSword.fights.at(-1)!, rates.enemies[0], 90), 6);
+    // Kill tasks keep your own loadouts.
+    expect(combatTaskTime(withSword, 'CombatKillEnemy', { Conditions: [level(1, 19), stance('Slash')] }, 150)!.note).toBe('Golbin, Live: Melee, Slash');
   });
 
   it('counts a big hit only while the enemy has that many hitpoints left', () => {

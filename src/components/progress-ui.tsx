@@ -45,7 +45,7 @@ export function formatChance(chance: number | null): string {
   return `1 in ${Math.round(1 / chance).toLocaleString()}`;
 }
 
-const kindLabel: Record<RankedSource['kind'], string> = {
+export const kindLabel: Record<RankedSource['kind'], string> = {
   gather: 'Gather', make: 'Make', combat: 'Drop', dungeon: 'Dungeon', thieving: 'Thieving', chest: 'Chest',
   shop: 'Shop', quest: 'Quest', upgrade: 'Upgrade', other: 'Other',
 };

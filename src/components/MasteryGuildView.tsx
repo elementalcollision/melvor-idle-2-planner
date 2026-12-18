@@ -50,6 +50,7 @@ function changeLabel(change: LoadoutSuggestion): string {
   if (change.kind === 'prayers') return `Prayers costing ${change.need}`;
   if (change.kind === 'lifesteal') return `${Math.round(Number(change.need) * 100)}% lifesteal`;
   if (change.kind === 'light') return `${change.need} light`;
+  if (change.kind === 'hit') return `Hits of ${Number(change.need).toLocaleString('en-US')}`;
   return change.need;
 }
 
@@ -68,6 +69,12 @@ function changeDetail(change: LoadoutSuggestion): string {
     const before = change.baseKillsPerHour > 0 ? `${perHour(change.baseKillsPerHour)} without it` : 'it is too dark to hit there without it';
     return `In ${change.base} it gives ${change.need} light against darkness ${change.darkness ?? '?'} in ${change.where ?? 'the area'}, ${lit}, `
       + `and ${kills} (${before})${change.unsafe ? ', though not safely yet' : ''}. Fights in dark areas are timed with it.`;
+  }
+  if (change.kind === 'hit') {
+    const by = change.attack ? `its ${change.attack} lands` : 'it lands';
+    const before = (change.basePerHour ?? 0) > 0 ? `${perHour(change.basePerHour ?? 0)} with your loadouts as they are` : 'your loadouts land none';
+    return `In ${change.base} ${by} about ${perHour(change.perHour ?? 0)} hits of ${Number(change.need).toLocaleString('en-US')} or more an hour on ${change.reference} `
+      + `(${before}). Single-hit tasks for ${change.stance ?? 'its stance'} are timed with it.`;
   }
   if (change.kind === 'lifesteal') {
     return `In ${change.base} it steals about ${perHour(change.perHour ?? 0)} HP an hour from ${change.reference}, at least 1 a hit, counting only HP you had lost. `

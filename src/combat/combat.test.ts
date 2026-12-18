@@ -107,6 +107,24 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
         expect(goalValue(bis.estimate, { kind: 'runs' })).toBeGreaterThanOrEqual(goalValue(owned.estimate, { kind: 'runs' }) * 0.95);
       }
       expect(result.detail.pieces.length).toBeGreaterThan(0);
+      // The next gear by level: each step needs levels you don't have yet, at most pathLevels ahead, adds to the
+      // fight at those levels, and beats the step before it in its slot.
+      const bySlot = new Map<string, typeof result.improve.path>();
+      for (const step of result.improve.path) {
+        expect(step.needs.length).toBeGreaterThan(0);
+        for (const need of step.needs) {
+          expect(need.level).toBeGreaterThan(names.levels[need.skill] ?? 1);
+          expect(need.level - (names.levels[need.skill] ?? 1)).toBeLessThanOrEqual(result.improve.pathLevels);
+        }
+        expect(step.gain).toBeGreaterThan(0);
+        expect(names.names[step.item], `${step.item} has a name`).toBeTruthy();
+        const before = bySlot.get(step.slot) ?? [];
+        if (before.length > 0) {
+          expect(step.previous).toBe(before.at(-1)!.item);
+          expect(step.overPrevious).toBeGreaterThan(0);
+        } else expect(step.previous).toBeNull();
+        bySlot.set(step.slot, [...before, step]);
+      }
 
       // "Try a swap" puts the chosen item in and simulates it.
       const weapons = result.detail.choices.find((choice) => choice.id === 'Weapon');
@@ -171,6 +189,12 @@ describe.runIf(savePaths.length > 0 && dataPath && existsSync(dataPath))('combat
         const darkEnemies = new Set([...session.data.areas.values()].filter((entry) => entry.darkness > 0)
           .flatMap((entry) => [...entry.enemies, ...entry.waves.flatMap((wave) => wave.enemies.map((member) => member.enemy))]));
         for (const entry of rates.fights.filter((fight) => fight.loadout === change.loadout)) expect(darkEnemies.has(rates.enemies[entry.enemy].id)).toBe(true);
+      } else if (change.kind === 'hit') {
+        // A weapon you own, for single hits in a stance, that lands them more often than your loadouts do.
+        expect(change.owned).toBe(true);
+        expect(session.profile.owned[change.item!] ?? 0).toBeGreaterThan(0);
+        expect(change.perHour).toBeGreaterThan((change.basePerHour ?? 0) * 1.1);
+        expect(rates.fights.some((entry) => entry.loadout === change.loadout && entry.stance === change.stance)).toBe(true);
       } else if (change.kind === 'lifesteal') {
         expect(rates.fights.some((entry) => !entry.suggested && entry.stealPerHour > 0)).toBe(false);
         expect(Number(change.need)).toBeGreaterThan(0);

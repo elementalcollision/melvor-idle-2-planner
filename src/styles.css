@@ -751,6 +751,54 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .item-sources-view .unlock-summary { margin-top: 16px; }
 .item-sources-view .unlock-summary strong { font-size: 15px; }
 
+/* Gear families by level on Item sources: one column per level, coloured by how each item is got. */
+.family-matches button { display: inline-flex; gap: 5px; align-items: center; color: var(--text); }
+.family-matches small { color: var(--muted); font: 9px var(--mono); }
+.family-link { margin: -6px 0 14px; font-size: 11px; }
+.family-link .inline-button { display: inline-flex; gap: 6px; align-items: center; }
+.family-map.settings-section { max-width: none; }
+.family-map { --src-skill: var(--teal); --src-thieving: var(--orange); --src-combat: #e3867f; --src-other: var(--muted); }
+.family-lead { max-width: 72ch; margin: 0 0 10px; color: var(--soft); font-size: 12px; line-height: 1.55; }
+.family-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 14px; padding: 0; list-style: none; color: var(--muted); font-size: 10px; }
+.family-legend li { display: inline-flex; gap: 6px; align-items: center; }
+.family-legend li::before { width: 9px; height: 9px; background: var(--src); content: ""; }
+.family-legend span { color: var(--soft); font-family: var(--mono); }
+.family-src-skill { --src: var(--src-skill); }
+.family-src-thieving { --src: var(--src-thieving); }
+.family-src-combat { --src: var(--src-combat); }
+.family-src-other { --src: var(--src-other); }
+.family-track-wrap { overflow-x: auto; padding-bottom: 6px; scrollbar-color: var(--line) transparent; }
+.family-track { display: flex; align-items: stretch; margin: 0; padding: 0; list-style: none; }
+.family-tier { flex: 0 0 186px; min-width: 0; padding-right: 12px; }
+.family-tier-head { position: relative; display: flex; gap: 6px; align-items: center; height: 22px; padding-left: 14px; color: var(--muted); font: 10px var(--mono); }
+.family-tier-head::before { position: absolute; top: 50%; left: 0; width: 8px; height: 8px; margin-top: -4px; border: 1px solid var(--muted); border-radius: 50%; content: ""; }
+.family-tier-head::after { flex: 1; margin-right: -12px; border-top: 1px dashed var(--line); content: ""; }
+.family-tier-head em { padding: 1px 5px; color: #101210; background: var(--lime); font: 600 9px var(--mono); font-style: normal; }
+.family-tier.reached .family-tier-head { color: var(--soft); }
+.family-tier.reached .family-tier-head::before { background: var(--lime-dim); border-color: var(--lime-dim); }
+.family-tier.reached .family-tier-head::after { border-top: 1px solid var(--lime-dim); }
+.family-tier.next .family-tier-head { color: var(--lime); }
+.family-tier.next .family-tier-head::before { border-color: var(--lime); box-shadow: 0 0 0 3px rgb(201 239 118 / 16%); }
+.family-tier.later { opacity: .62; }
+.family-cards { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.family-card { display: grid; gap: 3px; padding: 8px 9px; background: var(--surface-raised); border: 1px solid var(--line); border-left: 3px solid var(--src); }
+.family-card.selected { outline: 1px solid var(--lime); outline-offset: 1px; }
+.family-card-name { padding: 0; color: var(--text); background: none; border: 0; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
+.family-card-name:hover { color: var(--lime); }
+.family-card-needs { display: flex; flex-wrap: wrap; gap: 4px; font: 9px var(--mono); color: var(--muted); }
+.family-card-needs .unmet { color: var(--warn); }
+.family-card-source { color: var(--soft); font-size: 10px; line-height: 1.4; }
+.family-card-state { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); font-size: 10px; line-height: 1.35; }
+.family-card-state.owned { color: var(--good); }
+.family-card-state.locked { color: var(--warn); }
+.family-you { display: flex; flex: 0 0 40px; flex-direction: column; align-items: center; margin-right: 12px; color: var(--lime); font: 9px var(--mono); list-style: none; }
+.family-you strong { font: 600 13px var(--mono); }
+.family-you::after { flex: 1; width: 2px; margin-top: 4px; background: linear-gradient(var(--lime), transparent); content: ""; }
+.family-more { display: flex; flex: 0 0 150px; align-items: flex-start; padding-top: 28px; }
+.family-more button, .family-less { padding: 8px 10px; color: var(--soft); background: var(--surface); border: 1px dashed var(--line); font-size: 11px; text-align: left; cursor: pointer; }
+.family-more button:hover, .family-less:hover { color: var(--lime); border-color: var(--lime-dim); }
+.family-less { margin-top: 10px; }
+
 .hunting-finds { display: grid; gap: 4px; margin: 10px 0 0; padding: 0; list-style: none; }
 .hunting-finds > li { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 4px 10px; align-items: baseline; padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); font-size: 11px; }
 .hunting-find-main small { color: var(--muted); }
@@ -1071,7 +1119,15 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .cbt-list-value { font: 500 11px var(--mono); text-align: right; white-space: nowrap; }
 .cbt-list-value small { color: var(--muted); font-size: 8px; }
 .cbt-list-value em { font: 9px inherit; }
-.cbt-improve .target-mode { margin-bottom: 12px; }
+.cbt-improve .target-mode { margin-bottom: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cbt-path-note { margin: 0 0 10px; font-size: 10px; line-height: 1.5; }
+.cbt-path .cbt-path-slot th { padding-top: 12px; color: var(--muted); font-size: 9px; font-weight: 500; text-align: left; letter-spacing: 0.02em; }
+.cbt-path tbody:first-of-type .cbt-path-slot th { padding-top: 4px; }
+.cbt-path-how { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; line-height: 1.4; }
+.cbt-path td small.cbt-muted { display: block; }
+@media (max-width: 700px) {
+  .cbt-improve .target-mode { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .cbt-overview { padding: 16px 18px; border: 1px solid var(--line); background: var(--surface); }
 .cbt-overview > .cbt-chip-button { margin-top: 12px; }
 .cbt-overview-value { display: grid; grid-template-columns: 70px auto; gap: 8px; align-items: center; }

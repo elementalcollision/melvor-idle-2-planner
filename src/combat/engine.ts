@@ -106,8 +106,31 @@ export interface Improvements {
   items: (ItemToGet & { gain: number; value: number; slot: string })[];
   levels: { skill: string; from: number; to: number; gain: number }[];
   unlocks: { skill: string; level: number; item: string; gain: number }[];
+  /**
+   * The next gear for each slot as your levels rise: items a few more levels let you wear, each the first at its
+   * level to beat the ones before it in that slot. `gain` and `base` are at those levels, against your best loadout
+   * from the bank there.
+   */
+  path: (ItemToGet & {
+    slot: string;
+    needs: { skill: string; level: number }[];
+    gain: number;
+    base: number;
+    /** The step before it in the same slot, and how much more this one adds at its levels (0.1 = 10% more). */
+    previous: string | null;
+    overPrevious: number;
+  })[];
+  /** How many levels ahead `path` looks. */
+  pathLevels: number;
   base: number;
 }
+
+/** How many levels ahead the next gear for each slot looks. */
+export const PATH_LEVELS = 25;
+/** Most steps shown for one slot. */
+const PATH_STEPS = 3;
+/** Easiest to get first: what you have, what you can make now, what you can farm, then what is locked. */
+const STATUS_ORDER: Acquisition['status'][] = ['owned', 'now', 'farm', 'locked', 'unknown'];
 
 export interface Detail {
   key: string;
@@ -556,7 +579,88 @@ function improvements(session: CombatSession, context: FightContext, encounter: 
     if (result && result.estimate.safe && result.value > without * 1.005) unlocks.push({ skill, level, item, gain: result.value - without });
   }
   unlocks.sort((a, b) => b.gain - a.gain);
-  return { items: items.slice(0, 20), levels, unlocks: unlocks.slice(0, 10), base: baseValue };
+  return { items: items.slice(0, 20), levels, unlocks: unlocks.slice(0, 10), path: gearPath(session, context, encounter, options, base, live), pathLevels: PATH_LEVELS, base: baseValue };
+}
+
+/**
+ * The next gear for each slot as your levels rise: every item you could get (or have) that needs levels you are
+ * at most `PATH_LEVELS` short of, tried in your best loadout at exactly those levels. In each slot the items are
+ * taken in the order you reach them, and one is kept when it beats everything before it there.
+ */
+function gearPath(session: CombatSession, context: FightContext, encounter: Encounter, options: CombatOptions, base: Candidate, live: Estimate): Improvements['path'] {
+  const data = session.data;
+  const owned = session.profile.owned;
+  const style = styleOf(data, base.setup);
+  const deadline = performance.now() + 2500;
+  const now = context.levels;
+  const searchers = new Map<string, { searcher: Searcher; base: number }>();
+  const searcherAt = (levels: Record<string, number>) => {
+    const key = JSON.stringify(Object.entries(levels).filter(([skill, level]) => level !== (now[skill] ?? 1)).sort());
+    let found = searchers.get(key);
+    if (!found) {
+      const searcher = new Searcher({ ...context, levels }, encounter, options.goal, options.prefer, session.pool('upgrades', options, live, levels), options.mustUse, deadline);
+      found = { searcher, base: searcher.evaluate(base.setup).value };
+      searchers.set(key, found);
+    }
+    return found;
+  };
+  // Items that need more levels than you have, but no more than PATH_LEVELS more in any skill.
+  const ahead: { item: string; slot: string; needs: { skill: string; level: number }[]; reach: number }[] = [];
+  for (const equip of data.equipment.values()) {
+    if (equip.slot === 'Weapon' ? weaponStyle(data, equip) !== style : false) continue;
+    if (options.dontUse.includes(equip.id)) continue;
+    const needs = Object.entries(equip.requirements.levels).filter(([skill, level]) => level > (now[skill] ?? 1))
+      .map(([skill, level]) => ({ skill, level }));
+    if (needs.length === 0 || needs.some(({ skill, level }) => level - (now[skill] ?? 1) > PATH_LEVELS)) continue;
+    if ((owned[equip.id] ?? 0) <= 0 && !session.acquirer.obtainable(equip.id)) continue;
+    ahead.push({ item: equip.id, slot: equip.slot, needs, reach: Math.max(...needs.map(({ skill, level }) => level - (now[skill] ?? 1))) });
+  }
+  const toGetOne = (item: string): ItemToGet => {
+    if ((owned[item] ?? 0) > 0) return { item, hours: 0, how: 'In your bank', status: 'owned' };
+    const { hours, how, status } = session.acquirer.get(item);
+    return { item, hours, how, status };
+  };
+  const path: Improvements['path'] = [];
+  const bySlot = new Map<string, typeof ahead>();
+  for (const entry of ahead) bySlot.set(entry.slot, [...(bySlot.get(entry.slot) ?? []), entry]);
+  for (const [slot, entries] of bySlot) {
+    // Items that unlock at the same point compete, and the best of them is the step; each step is tried at the
+    // levels of the steps before it too, and kept only if it beats the last one there.
+    const groups = new Map<number, typeof entries>();
+    for (const entry of entries) groups.set(entry.reach, [...(groups.get(entry.reach) ?? []), entry]);
+    let previous: { item: string; levels: Record<string, number> } | null = null;
+    let steps = 0;
+    for (const reach of [...groups.keys()].sort((a, b) => a - b)) {
+      if (steps >= PATH_STEPS || performance.now() > deadline) break;
+      let best: { entry: (typeof entries)[number]; value: number; levels: Record<string, number>; base: number; prior: number; got: ItemToGet } | null = null;
+      for (const entry of groups.get(reach)!) {
+        const levels: Record<string, number> = { ...now, ...(previous?.levels ?? {}) };
+        for (const { skill, level } of entry.needs) levels[skill] = Math.max(levels[skill] ?? 1, level);
+        const { searcher, base: baseValue } = searcherAt(levels);
+        const result = searcher.bestWith(base.setup, entry.item);
+        if (!result || !result.estimate.safe) continue;
+        const prior: number = previous ? Math.max(baseValue, searcher.bestWith(base.setup, previous.item)?.value ?? 0) : baseValue;
+        if (result.value <= prior * 1.01) continue;
+        const got = toGetOne(entry.item);
+        const ratio = result.value / baseValue;
+        const bestRatio = best ? best.value / best.base : 0;
+        // Within half a percent of each other, the one that is easier to get wins.
+        const closeCall = best && Math.abs(ratio - bestRatio) <= bestRatio * 0.005;
+        const easier = best && STATUS_ORDER.indexOf(got.status) < STATUS_ORDER.indexOf(best.got.status);
+        if (!best || (closeCall ? easier : ratio > bestRatio)) best = { entry, value: result.value, levels, base: baseValue, prior, got };
+      }
+      if (!best) continue;
+      path.push({
+        ...best.got, slot: slotLabel(slot), needs: best.entry.needs, gain: best.value - best.base, base: best.base,
+        previous: previous?.item ?? null, overPrevious: previous ? best.value / best.prior - 1 : 0,
+      });
+      previous = { item: best.entry.item, levels: best.levels };
+      steps++;
+    }
+  }
+  const order = data.slots.map((entry) => slotLabel(entry.fits));
+  return path.sort((a, b) => (order.indexOf(a.slot) - order.indexOf(b.slot))
+    || Math.max(...a.needs.map((need) => need.level)) - Math.max(...b.needs.map((need) => need.level)));
 }
 
 export function describeLoadout(data: CombatData, setup: Setup): string {

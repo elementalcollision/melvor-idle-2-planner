@@ -50,9 +50,9 @@ export interface FightRate {
   stealPerHour: number;
   /** Your damage the enemy's ward soaks up, for tasks to have it negated. */
   wardPerHour: number;
-  /** Landed normal hits, and the damage range one deals, for big-hit tasks. */
+  /** Landed hits, and the damage one deals, for big-hit tasks. */
   landedPerHour: number;
-  hit: { low: number; high: number; multiplier: number; crit: number; critMultiplier: number };
+  hit: HitSpread;
   xpPerHour: Record<string, number>;
   /** With one of `CombatRates.suggestions` made to a loadout, rather than one of your own loadouts as it is. */
   suggested?: boolean;
@@ -68,10 +68,10 @@ export interface FightRate {
  * prayers that add up to a cost theirs fall short of, or an item that gives lifesteal or puts an effect on enemies.
  */
 export interface LoadoutSuggestion {
-  kind: 'stance' | 'prayers' | 'lifesteal' | 'effect' | 'light';
+  kind: 'stance' | 'prayers' | 'lifesteal' | 'effect' | 'light' | 'hit';
   /**
    * The stance it opens, the prayers' total cost, the lifesteal it gives (a fraction of damage dealt), the effect
-   * it puts on enemies, or the light the loadout has with it.
+   * it puts on enemies, the light the loadout has with it, or the single-hit damage it was compared on.
    */
   need: string;
   style: string;
@@ -90,8 +90,15 @@ export interface LoadoutSuggestion {
   reference: string;
   killsPerHour: number;
   baseKillsPerHour: number;
-  /** On the reference enemy, per hour: hitpoints stolen, or the effect's applications or damage (see `measure`). */
+  /**
+   * On the reference enemy, per hour: hitpoints stolen, the effect's applications or damage (see `measure`), or
+   * hits of at least `need` damage (and `basePerHour` of them with your loadouts as they are).
+   */
   perHour?: number;
+  basePerHour?: number;
+  /** For single hits: the stance, and the special attack that lands the big hits, if not the normal attack. */
+  stance?: string;
+  attack?: string | null;
   measure?: 'applied' | 'damage';
   /** For light: the dark area it is made for, and that area's darkness. */
   where?: string;
@@ -107,6 +114,45 @@ export interface PrayerCostTarget {
   prayers: string[];
 }
 
+/**
+ * The damage one landed hit deals: the normal attack's range before crits, and the multiplier from the enemy's
+ * resistance and damage taken. With special attacks, `attacks` splits landed hits between the normal attack and
+ * each special's hits, each with its own range.
+ */
+export interface HitSpread {
+  low: number;
+  high: number;
+  multiplier: number;
+  crit: number;
+  critMultiplier: number;
+  attacks?: { name: string | null; share: number; low: number; high: number }[];
+}
+
+/** A single-hit task none of your fights reaches yet, and what it would take with a weapon you own. */
+export interface HitReach {
+  stance: string;
+  minLevel: number | null;
+  maxLevel: number | null;
+  damage: number;
+  /** The skill whose level raises your max hit in this style. */
+  skill: string;
+  /** Your level in `skill` now. */
+  current: number;
+  /** The level at which `weapon` reaches `damage`; null when not even the highest level does. */
+  level: number | null;
+  /** The hardest hit `weapon` lands at that level (at the highest level when `level` is null). */
+  hardest: number;
+  weapon: string;
+  /** The special attack that lands it, if not the normal attack. */
+  attack: string | null;
+  /**
+   * When no weapon you own gets there: the weapon you could get that does at the lowest level (`level`), or failing
+   * that the one that hits hardest at the highest level (`level` null, `hardest` its hit), the levels it needs to
+   * wield, and how to get it.
+   */
+  stronger?: { weapon: string; attack: string | null; level: number | null; hardest: number; needs: string | null; how: string };
+}
+
 export interface CombatRates {
   enemies: EnemyFacts[];
   fights: FightRate[];
@@ -118,6 +164,8 @@ export interface CombatRates {
   /** The highest total cost the prayers you can use reach in your prayer slots. */
   prayerReach: number;
   prayerTargets: PrayerCostTarget[];
+  /** What it would take to reach the single-hit tasks your fights fall short of. */
+  hitReach?: HitReach[];
 }
 
 export interface CombatTaskTime {
@@ -157,15 +205,52 @@ export const isCombatGoal = (type: string) => type in COUNT_GOALS || type === 'C
 
 const shortId = (value: unknown) => (typeof value === 'string' ? value.slice(value.lastIndexOf(':') + 1) : '');
 const num = (value: unknown, fallback = 0) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
+/** The highest level a combat skill reaches. */
+export const MAX_COMBAT_LEVEL = 120;
+
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? value as Record<string, unknown> : {});
 const within = (value: number, min: unknown, max: unknown) =>
   (typeof min !== 'number' || value >= min) && (typeof max !== 'number' || value <= max);
 
-/** The chance one landed hit deals at least `damage`, for damage spread evenly between `low` and `high`. */
-export function chanceAtLeast(hit: FightRate['hit'], damage: number): number {
-  const atLeast = (raw: number) => (hit.high <= hit.low ? (hit.high >= raw ? 1 : 0) : Math.min(1, Math.max(0, (hit.high - raw) / (hit.high - hit.low))));
+/** The chance one landed hit deals at least `damage`, for damage spread evenly over each attack's range. */
+export function chanceAtLeast(hit: HitSpread, damage: number): number {
   if (!(hit.multiplier > 0) || damage <= 1) return 1;
-  return (1 - hit.crit) * atLeast(damage / hit.multiplier) + hit.crit * atLeast(damage / (hit.multiplier * hit.critMultiplier));
+  const atLeast = (low: number, high: number, raw: number) =>
+    (high <= low ? (high >= raw ? 1 : 0) : Math.min(1, Math.max(0, (high - raw) / (high - low))));
+  const one = (low: number, high: number) => (1 - hit.crit) * atLeast(low, high, damage / hit.multiplier)
+    + hit.crit * atLeast(low, high, damage / (hit.multiplier * hit.critMultiplier));
+  const attacks = hit.attacks ?? [{ name: null, share: 1, low: hit.low, high: hit.high }];
+  return attacks.reduce((sum, attack) => sum + attack.share * one(attack.low, attack.high), 0);
+}
+
+/** The hardest hit a fight can land, and the special attack that lands it (null for the normal attack). */
+export function hardestHit(hit: HitSpread): { damage: number; attack: string | null } {
+  const crit = hit.crit > 0 ? hit.critMultiplier : 1;
+  const attacks = hit.attacks ?? [{ name: null, share: 1, low: hit.low, high: hit.high }];
+  return attacks.reduce<{ damage: number; attack: string | null }>((best, attack) =>
+    (attack.share > 0 && attack.high * hit.multiplier * crit > best.damage ? { damage: attack.high * hit.multiplier * crit, attack: attack.name } : best),
+  { damage: 0, attack: null });
+}
+
+/** A single-hit task's stance, enemy level range and damage, when those are all it asks for. */
+export function singleHitTarget(data: Record<string, unknown>): { stance: string; minLevel: number | null; maxLevel: number | null; damage: number } | null {
+  let stance = shortId(data.PlayerStance);
+  let minLevel: number | null = null;
+  let maxLevel: number | null = null;
+  for (const condition of Array.isArray(data.Conditions) ? data.Conditions.map(record) : []) {
+    const conditionData = record(condition.Data);
+    const type = shortId(condition.Type);
+    if (type === 'EnemyCombatLevelCondition') {
+      minLevel = typeof conditionData.MinCombatLevel === 'number' ? conditionData.MinCombatLevel : null;
+      maxLevel = typeof conditionData.MaxCombatLevel === 'number' ? conditionData.MaxCombatLevel : null;
+    } else if (type === 'CharacterUsingStance' && record(conditionData.Component).Component === 'Player') {
+      stance = shortId(conditionData.Stance);
+    } else {
+      return null;
+    }
+  }
+  if (!stance || shortId(data.Enemy) || shortId(data.PlayerCombatStyle)) return null;
+  return { stance, minLevel, maxLevel, damage: num(data.MinDamage) };
 }
 
 const formatTime = (ms: number) => {
@@ -246,7 +331,9 @@ export function combatTaskTime(rates: CombatRates, type: string, data: Record<st
 
   // Your own loadouts first; a weapon suggested for a stance they lack only when none of them can do the task.
   // Light you already own counts as your own loadout: it is only fought in dark areas, where it does better.
-  const ownLight = new Set(rates.suggestions.filter((change) => change.kind === 'light' && change.owned).map((change) => change.loadout));
+  // So does a weapon you own suggested for single hits, for those tasks.
+  const ownLight = new Set(rates.suggestions.filter((change) => change.owned
+    && (change.kind === 'light' || (change.kind === 'hit' && type === 'CombatSingleHitDamage'))).map((change) => change.loadout));
   const own = fitting.filter((fight) => !fight.suggested || ownLight.has(fight.loadout));
   const suggested = fitting.filter((fight) => fight.suggested && !ownLight.has(fight.loadout));
 
@@ -274,12 +361,43 @@ export function combatTaskTime(rates: CombatRates, type: string, data: Record<st
   const best = fastest(own) ?? fastest(suggested);
   if (!best) {
     if (type === 'CombatSingleHitDamage') {
-      const hardest = Math.max(...fitting.map((fight) => fight.hit.high * fight.hit.multiplier * (fight.hit.crit > 0 ? fight.hit.critMultiplier : 1)));
+      const need = num(data.MinDamage);
+      const hardest = Math.max(...fitting.map((fight) => hardestHit(fight.hit).damage));
       const most = Math.max(...fitting.map((fight) => rates.enemies[fight.enemy].hp));
-      if (hardest >= num(data.MinDamage) && most < num(data.MinDamage)) {
-        return { seconds: null, blocked: `a hit counts only up to the hitpoints the enemy has left, and none you can fight here has ${num(data.MinDamage).toLocaleString('en-US')}`, note: null };
+      if (hardest >= need && most < need) {
+        return { seconds: null, blocked: `a hit counts only up to the hitpoints the enemy has left, and none you can fight here has ${need.toLocaleString('en-US')}`, note: null };
       }
-      return { seconds: null, blocked: `your hardest hits reach about ${Math.floor(hardest).toLocaleString('en-US')}; it needs ${num(data.MinDamage).toLocaleString('en-US')}`, note: null };
+      const short = `your hardest hits reach about ${Math.floor(hardest).toLocaleString('en-US')}; it needs ${need.toLocaleString('en-US')}`;
+      const target = singleHitTarget(data);
+      const reach = target && rates.hitReach?.find((entry) => entry.stance === target.stance && entry.minLevel === target.minLevel
+        && entry.maxLevel === target.maxLevel && entry.damage === target.damage);
+      if (!reach) return { seconds: null, blocked: short, note: null };
+      const weapon = reach.attack ? `${reach.weapon}'s ${reach.attack}` : `the ${reach.weapon}`;
+      const what = reach.attack ? `the ${weapon}` : weapon;
+      if (reach.level !== null && reach.level <= reach.current) {
+        return { seconds: null, blocked: `${short}: ${what} in your bank already gets there, in a loadout that uses ${target.stance}`, note: null };
+      }
+      if (reach.level === null) {
+        const most = `${short}. Even at ${reach.skill} ${MAX_COMBAT_LEVEL}, ${what} reaches only about ${Math.floor(reach.hardest).toLocaleString('en-US')}`;
+        const other = reach.stronger;
+        if (!other) return { seconds: null, blocked: `${most}: it needs stronger gear`, note: null };
+        const named = other.attack ? `the ${other.weapon}'s ${other.attack}` : `a ${other.weapon}`;
+        const needs = other.needs ? ` (needs ${other.needs})` : '';
+        if (other.level === null) {
+          return {
+            seconds: null,
+            blocked: `${most}, and the strongest weapon you could get, ${named}${needs}, about ${Math.floor(other.hardest).toLocaleString('en-US')}: `
+              + 'it needs stronger armour and bonuses as well',
+            note: null,
+          };
+        }
+        return {
+          seconds: null,
+          blocked: `${most}. ${named.charAt(0).toUpperCase()}${named.slice(1)}${needs} gets there at ${reach.skill} ${other.level}: ${lowerFirst(other.how)}`,
+          note: null,
+        };
+      }
+      return { seconds: null, blocked: `${short}: ${reach.skill} ${reach.level} gets there with ${what}`, note: null };
     }
     if (type === 'CombatStealHitpoints') return { seconds: null, blocked: 'none of your loadouts has lifesteal, and no item you can get now gives any', note: null };
     if (type === 'CombatApplyEffect') return { seconds: null, blocked: `none of your loadouts applies ${shortId(data.Effect)}, and no item you can get now does`, note: null };
