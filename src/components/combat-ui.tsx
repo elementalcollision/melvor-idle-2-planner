@@ -366,13 +366,14 @@ export function ImprovePanel({ improve, catalog, goal, onOpenItem }: {
   goal: Goal;
   onOpenItem: (id: string) => void;
 }) {
-  const [tab, setTab] = useState<'items' | 'levels' | 'unlocks'>('items');
+  const [tab, setTab] = useState<'items' | 'levels' | 'unlocks' | 'path'>('items');
   const pct = (gain: number) => (improve.base > 0 ? ` (${formatPercent(gain / improve.base, gain / improve.base < 0.1 ? 1 : 0)})` : '');
   return <div className="cbt-improve">
     <div className="target-mode with-knowledge" role="tablist" aria-label="Ways to improve">
       <button type="button" role="tab" aria-selected={tab === 'items'} className={tab === 'items' ? 'selected' : ''} onClick={() => setTab('items')}>Items to get ({improve.items.length})</button>
       <button type="button" role="tab" aria-selected={tab === 'levels'} className={tab === 'levels' ? 'selected' : ''} onClick={() => setTab('levels')}>Levels ({improve.levels.length})</button>
       <button type="button" role="tab" aria-selected={tab === 'unlocks'} className={tab === 'unlocks' ? 'selected' : ''} onClick={() => setTab('unlocks')}>Gear you own ({improve.unlocks.length})</button>
+      <button type="button" role="tab" aria-selected={tab === 'path'} className={tab === 'path' ? 'selected' : ''} onClick={() => setTab('path')}>Next by level ({improve.path.length})</button>
     </div>
     {tab === 'items' && (improve.items.length === 0 ? <p className="unlock-empty">Nothing you don't own would make this fight faster.</p> : <table className="cbt-table">
       <thead><tr><th>Item</th><th>Adds</th><th>Time to get</th><th>How</th></tr></thead>
@@ -390,6 +391,25 @@ export function ImprovePanel({ improve, catalog, goal, onOpenItem }: {
         <td className="cbt-good">+{formatGoal(entry.gain, goal)}<small>{pct(entry.gain)}</small></td>
       </tr>)}</tbody>
     </table>)}
+    {tab === 'path' && (improve.path.length === 0 ? <p className="unlock-empty">No gear within {improve.pathLevels} levels of yours would make this fight faster.</p> : <>
+      <p className="cbt-muted cbt-path-note">The next gear for each slot as your levels rise, up to {improve.pathLevels} levels ahead. Each step beats the steps
+        before it, and what it adds is at the levels it needs, against your best loadout from the bank there.</p>
+      <table className="cbt-table cbt-path">
+        <thead><tr><th>Item</th><th>Needs</th><th>Adds</th><th>Time to get</th></tr></thead>
+        {[...new Set(improve.path.map((entry) => entry.slot))].map((slot) => <tbody key={slot}>
+          <tr className="cbt-path-slot"><th colSpan={4} scope="rowgroup">{slot}</th></tr>
+          {improve.path.filter((entry) => entry.slot === slot).map((entry) => <tr key={entry.item}>
+            <td><button type="button" className="cbt-link" onClick={() => onOpenItem(entry.item)}>{nameOf(catalog, entry.item)}</button>
+              <small className="cbt-path-how">{entry.how}</small></td>
+            <td>{entry.needs.map((need) => `${need.skill} ${need.level}`).join(', ')}
+              <small className="cbt-muted"> (you have {entry.needs.map((need) => catalog.levels[need.skill] ?? 1).join(', ')})</small></td>
+            <td className="cbt-good">+{entry.base > 0 ? formatPercent(entry.gain / entry.base, entry.gain / entry.base < 0.1 ? 1 : 0) : formatGoal(entry.gain, goal)}
+              {entry.previous && <small className="cbt-muted"> +{formatPercent(entry.overPrevious, entry.overPrevious < 0.1 ? 1 : 0)} on the {nameOf(catalog, entry.previous)}</small>}</td>
+            <td className={entry.status === 'locked' ? 'cbt-warn' : ''}>{entry.status === 'owned' ? 'In your bank' : entry.status === 'locked' ? 'Locked' : formatDuration(entry.hours)}</td>
+          </tr>)}
+        </tbody>)}
+      </table>
+    </>)}
     {tab === 'unlocks' && (improve.unlocks.length === 0 ? <p className="unlock-empty">None of the gear in your bank that you can't wear yet would help here.</p> : <table className="cbt-table">
       <thead><tr><th>In your bank</th><th>Needs</th><th>Adds</th></tr></thead>
       <tbody>{improve.unlocks.map((entry) => <tr key={entry.item}>
