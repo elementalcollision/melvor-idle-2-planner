@@ -3,12 +3,12 @@ import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { decodeCompressedSave } from '../save/decoder';
 import type { DecodedSave } from '../schemas/save';
-import { actionTotals, collectBonuses, emptyTotals, reachesAction, readBonusBlock } from './bonuses';
+import { actionTotals, bonusesFor, collectBonuses, emptyTotals, reachesAction, readBonusBlock } from './bonuses';
 import { parseGameData, type GameDataPackage } from './game-data';
 import { itemIndex } from './item-sources';
 import { ProgressContext } from './requirements';
 import { actionRate, recipeScope, skillRecipes } from './skill-rates';
-import { calculatorBonuses, setupSkills, skillSetup, slotOptions } from './skill-setup';
+import { calculatorBonuses, goalSkills, setupSkills, skillGoalTime, skillSetup, slotOptions } from './skill-setup';
 
 const M = (id: string) => `MelvorBase:${id}`;
 const FM = M('Firemaking');
@@ -144,6 +144,21 @@ describe('skill bonuses and rates', () => {
     // Ten willow burns at 2.4 s, then sixty oak burns at 1.6 s.
     expect(guild.quickest).toMatchObject({ points: 4, tasks: 2 });
     expect(guild.quickest!.hours * 3600).toBeCloseTo(10 * 2.4 + 60 * 1.6, 4);
+  });
+
+  it('times a skill goal outside the guild, such as a quest step', () => {
+    expect(goalSkills('FiremakingBurnRecipe')).toEqual([FM]);
+    expect(goalSkills('ArtisanCreateRecipe')).toContain(M('Fletching'));
+    expect(goalSkills('CombatKillEnemy')).toEqual([]);
+    const recipes = skillRecipes(context, FM);
+    const bonuses = bonusesFor(collectBonuses(context), FM);
+    // Ten willow burns at 2.4 s with the tinderbox.
+    const willow = skillGoalTime(context, recipes, bonuses, 'FiremakingBurnRecipe', { Recipe: M('BurnWillow') }, 10)!;
+    expect(willow).toMatchObject({ blocked: null, recipe: 'Willow', method: null });
+    expect(willow.seconds).toBeCloseTo(24, 4);
+    // Yew needs Firemaking 60, so its time comes with what blocks it.
+    expect(skillGoalTime(context, recipes, bonuses, 'FiremakingBurnRecipe', { Recipe: M('BurnYew') }, 1)?.blocked).toBe('Yew needs level 60');
+    expect(skillGoalTime(context, recipes, bonuses, 'MiningMineRock', { Recipe: M('Copper') }, 1)).toBeNull();
   });
 
   it('hands the calculator its bonuses for one action', () => {

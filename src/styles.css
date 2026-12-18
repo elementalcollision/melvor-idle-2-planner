@@ -629,7 +629,7 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 /* Progress views: Next steps, Quests, Mastery Guild, Item sources, Hunting journal */
 :is(.advisor-view, .quests-view, .guild-view, .item-sources-view, .hunting-view) .settings-section { max-width: none; }
 :is(.advisor-view, .quests-view, .guild-view, .item-sources-view, .hunting-view) .settings-section-heading { margin-bottom: 12px; }
-.adv-filter { grid-template-columns: repeat(3, minmax(0, 120px)); width: max-content; }
+.adv-filter { grid-template-columns: repeat(3, minmax(0, 120px)); width: max-content; max-width: 100%; }
 .adv-or { color: var(--muted); font-style: normal; font-size: 10px; }
 .adv-progress { position: relative; display: inline-block; width: 100%; min-width: 60px; height: 6px; overflow: hidden; background: var(--line); vertical-align: middle; }
 .adv-progress-fill { position: absolute; inset: 0 auto 0 0; background: var(--lime-dim); }
@@ -714,7 +714,14 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .quest-step.active .quest-step-heading svg { color: var(--lime); }
 .quest-task { display: grid; gap: 6px; margin: 6px 0 0 21px; }
 .quest-goal { grid-template-areas: "label bar count" "how how how"; }
-.quest-goal-label { grid-area: label; }
+.quest-goal-label { grid-area: label; min-width: 0; }
+.quest-part-time { display: block; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.quest-part-time strong { color: var(--text); font: 500 10px var(--mono); }
+.quest-part-time.locked { color: var(--warn); }
+.quest-time-left, .quest-quickest { display: flex; gap: 7px; align-items: baseline; margin: 6px 0 0; color: var(--soft); font-size: 11px; line-height: 1.5; }
+.quest-time-left svg, .quest-quickest svg { flex: none; align-self: center; color: var(--lime); }
+.quest-quickest { margin: 0 0 12px; font-size: 12px; }
+.quest-quickest strong { color: var(--lime); font: 500 12px var(--mono); }
 .quest-goal .adv-progress { grid-area: bar; }
 .quest-goal .quest-goal-count { grid-area: count; }
 .quest-how { grid-area: how; }
@@ -852,6 +859,8 @@ h1 { margin-bottom: 4px; font-size: 24px; font-weight: 600; letter-spacing: 0; }
   .adv-source-access, .adv-source-time { grid-column: 2; }
   .adv-source-time { justify-content: flex-start; text-align: left; }
   .quest-card-heading { grid-template-columns: 90px minmax(0, 1fr) 18px; }
+  .quest-goal { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label label" "bar count" "how how"; gap: 4px 10px; }
+  .quest-part-time { white-space: normal; }
   .quest-meta { display: none; }
   .guild-task { grid-template-columns: 14px minmax(0, 1fr) 56px 44px; }
 .guild-outlook li { grid-template-columns: 90px minmax(0, 1fr) 70px; }

@@ -7,6 +7,7 @@ import { gameDataStore } from '../gamedata/store.ts';
 import type { CombatRates } from '../gamedata/combat-tasks.ts';
 import { acquireTimes, analyze, catalog, CombatSession, detail, overview } from './engine.ts';
 import { guildRates } from './guild-rates.ts';
+import { questTimes } from './quest-times.ts';
 import type { WorkerRequest, WorkerResponse } from './protocol.ts';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -42,6 +43,9 @@ async function handle(message: WorkerRequest) {
         break;
       case 'overview':
         post({ id, type: 'result', result: overview(current, message.tab, message.options) });
+        break;
+      case 'questTimes':
+        post({ id, type: 'result', result: questTimes(current) });
         break;
       case 'acquire':
         post({ id, type: 'result', result: acquireTimes(current, message.items, message.count) });
