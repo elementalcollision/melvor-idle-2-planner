@@ -106,7 +106,7 @@ function ItemSourcesView({ save, gameData, item, onSelectItem, onImportSave, onO
           </ul>}
         </section>
       </>}
-      {ladder && profile && <FamilyMap ladder={ladder} levels={profile.levels} owned={profile.owned} sourceOf={sourceOf}
+      {ladder && profile && <FamilyMap key={ladder.family.key} ladder={ladder} levels={profile.levels} owned={profile.owned} sourceOf={sourceOf}
         selected={fromItem} onOpenItem={(id) => { onSelectItem(id); setQuery(''); }} />}
       {familyKey && !family && <p className="unlock-empty">This game data has no such family of gear.</p>}
       {!selected && !familyKey && <p className="unlock-empty">Search for an item, or a kind of gear such as “bow” or “platebody” to see all of it by level.</p>}
